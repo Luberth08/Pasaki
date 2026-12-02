@@ -4,16 +4,42 @@ import '../../../domain/models/saldo_cuenta.dart';
 import '../../../domain/models/tasa_interes.dart';
 import '../../../domain/models/tipo_modalidad_interes.dart';
 import '../../../domain/repositories/cliente_repository.dart';
+import '../../../domain/repositories/garante_repository.dart';
+import '../../../domain/repositories/garantia_fisica_repository.dart';
 import '../../../domain/repositories/prestamo_repository.dart';
+import '../../../domain/models/garantia_fisica.dart';
+import 'verificar_y_devengar_automatico_use_case.dart';
+
+class GarantiaFisicaInicialInput {
+  final TipoGarantiaFisica tipo;
+  final String descripcion;
+  final Money? valorEstimado;
+  final DateTime? fechaRecepcion;
+  final String? notas;
+
+  const GarantiaFisicaInicialInput({
+    required this.tipo,
+    required this.descripcion,
+    this.valorEstimado,
+    this.fechaRecepcion,
+    this.notas,
+  });
+}
 
 /// Caso de Uso: Registrar y desembolsar un nuevo préstamo (CU-04 / RF-07, RF-08, RF-10, RF-11).
 class CrearPrestamoUseCase {
   final IPrestamoRepository prestamoRepository;
   final IClienteRepository clienteRepository;
+  final IGaranteRepository? garanteRepository;
+  final IGarantiaFisicaRepository? garantiaFisicaRepository;
+  final VerificarYDevengarAutomaticoUseCase? verificarYDevengarAutomaticoUseCase;
 
   const CrearPrestamoUseCase({
     required this.prestamoRepository,
     required this.clienteRepository,
+    this.garanteRepository,
+    this.garantiaFisicaRepository,
+    this.verificarYDevengarAutomaticoUseCase,
   });
 
   Future<Prestamo> execute({
@@ -24,6 +50,10 @@ class CrearPrestamoUseCase {
     bool prorratearInteres = false,
     int? fechaInicio,
     int? fechaPrimerCorte,
+    String? nota,
+    int? garanteClienteId,
+    String? relacionGarante,
+    List<GarantiaFisicaInicialInput>? garantiasFisicasIniciales,
   }) async {
     // 1. Validar existencia del cliente
     final cliente = await clienteRepository.obtenerPorId(clienteId);
@@ -54,7 +84,7 @@ class CrearPrestamoUseCase {
     final now = DateTime.now().millisecondsSinceEpoch;
     final fechaOperacion = fechaInicio ?? now;
 
-    // 4. Construir la entidad con saldos iniciales separados (RF-11)
+    // 5. Construir la entidad con saldos iniciales separados (RF-11)
     final nuevoPrestamo = Prestamo(
       clienteId: clienteId,
       capitalInicial: capitalInicial,
@@ -71,7 +101,66 @@ class CrearPrestamoUseCase {
       updatedAt: now,
     );
 
-    // 5. Persistir atómicamente con el movimiento de desembolso
-    return await prestamoRepository.crearConDesembolso(nuevoPrestamo);
+    final detalleDesembolso = (nota != null && nota.trim().isNotEmpty)
+        ? 'Desembolso inicial: ${nota.trim()}'
+        : 'Desembolso de capital inicial';
+
+    // 6. Persistir atómicamente con el movimiento de desembolso
+    final prestamoCreado = await prestamoRepository.crearConDesembolso(
+      nuevoPrestamo,
+      detalleDesembolso: detalleDesembolso,
+    );
+
+    // 6.1 Si se especificó garante, asociarlo a la operación
+    if (garanteClienteId != null) {
+      if (garanteClienteId == clienteId) {
+        throw ArgumentError('El cliente deudor no puede ser su propio garante.');
+      }
+      if (garanteRepository != null) {
+        await garanteRepository!.asociarGarante(
+          prestamoId: prestamoCreado.id!,
+          deudorId: clienteId,
+          garanteClienteId: garanteClienteId,
+          relacion: relacionGarante,
+        );
+      }
+    }
+
+    // 6.2 Si se especificaron garantías físicas iniciales, registrarlas
+    if (garantiasFisicasIniciales != null && garantiasFisicasIniciales.isNotEmpty) {
+      if (garantiaFisicaRepository != null) {
+        for (final item in garantiasFisicasIniciales) {
+          if (item.descripcion.trim().isNotEmpty) {
+            await garantiaFisicaRepository!.registrarGarantia(
+              GarantiaFisica(
+                prestamoId: prestamoCreado.id!,
+                tipo: item.tipo,
+                descripcion: item.descripcion.trim(),
+                valorEstimado: item.valorEstimado,
+                estado: EstadoGarantiaFisica.enCustodia,
+                fechaRecepcion: item.fechaRecepcion?.millisecondsSinceEpoch ?? fechaInicio ?? now,
+                notas: item.notas,
+                createdAt: now,
+                updatedAt: now,
+              ),
+            );
+          }
+        }
+      }
+    }
+
+    // 7. Si hubo cortes que cayeron en el pasado respecto a now, liquidar retroactivamente
+    if (verificarYDevengarAutomaticoUseCase != null) {
+      await verificarYDevengarAutomaticoUseCase!.execute(
+        fechaReferencia: DateTime.fromMillisecondsSinceEpoch(now),
+        prestamoId: prestamoCreado.id,
+      );
+      final prestamoActualizado = await prestamoRepository.obtenerPorId(prestamoCreado.id!);
+      if (prestamoActualizado != null) {
+        return prestamoActualizado;
+      }
+    }
+
+    return prestamoCreado;
   }
 }

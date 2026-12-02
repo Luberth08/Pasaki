@@ -1,19 +1,34 @@
 import '../../core/domain/money.dart';
 import '../models/distribucion_pago.dart';
+import '../models/movimiento_financiero.dart';
 import '../models/saldo_cuenta.dart';
 import '../models/tasa_interes.dart';
 import '../models/tipo_modalidad_interes.dart';
+import '../models/tipo_movimiento.dart';
+import '../models/tramo_interes.dart';
 
 /// Representa un tramo o fracción de capital desembolsado y los días que estuvo activo dentro de un ciclo (RF-13).
 class TramoDesembolso {
   final Money monto;
   final int diasActivo;
+  final String? etiqueta;
+  final DateTime? fechaDesembolso;
+  final int? movimientoOrigenId;
+  final TipoTramoInteres tipo;
+  final Money? capitalPrevio;
 
   const TramoDesembolso({
     required this.monto,
     required this.diasActivo,
+    this.etiqueta,
+    this.fechaDesembolso,
+    this.movimientoOrigenId,
+    this.tipo = TipoTramoInteres.desembolso,
+    this.capitalPrevio,
   });
 }
+
+typedef TramoCapital = TramoDesembolso;
 
 /// Motor central de cálculo y reglas de negocio financieras para microcréditos.
 /// Implementa lógica pura de dominio, sin efectos secundarios ni dependencias externas.
@@ -82,6 +97,122 @@ class MotorFinanciero {
         saldoInteres: interesGenerado,
       );
     }
+  }
+
+  /// Calcula los tramos de capital activo dentro de un período dado
+  /// considerando tanto desembolsos adicionales como amortizaciones/abonos a capital (RF-13, RF-16).
+  List<TramoDesembolso> calcularTramosPeriodo({
+    required DateTime fechaInicioPeriodo,
+    required DateTime fechaFinPeriodo,
+    required int diasReferenciaPeriodo,
+    required List<MovimientoFinanciero> movimientos,
+    required Money capitalInicialPeriodo,
+  }) {
+    final inicioDia = DateTime(fechaInicioPeriodo.year, fechaInicioPeriodo.month, fechaInicioPeriodo.day);
+    final finDia = DateTime(fechaFinPeriodo.year, fechaFinPeriodo.month, fechaFinPeriodo.day);
+    final diasTotales = finDia.difference(inicioDia).inDays;
+    if (diasTotales <= 0) return const [];
+
+    // 1. Ordenar movimientos cronológicamente
+    final movsOrdenados = List<MovimientoFinanciero>.from(movimientos)
+      ..sort((a, b) {
+        final cmp = a.fecha.compareTo(b.fecha);
+        if (cmp != 0) return cmp;
+        return (a.id ?? 0).compareTo(b.id ?? 0);
+      });
+
+    final primerDesembolsoId = movsOrdenados.firstWhere(
+      (m) => m.tipo == TipoMovimiento.desembolso,
+      orElse: () => movsOrdenados.first,
+    ).id;
+
+    // 2. Identificar desembolsos adicionales dentro del período
+    final List<TramoDesembolso> tramosDesembolsos = [];
+    int sumaDesembolsosNuevosCents = 0;
+
+    // 3. Identificar amortizaciones a capital dentro del período
+    final List<TramoDesembolso> tramosAmortizaciones = [];
+
+    Money capitalRastreado = capitalInicialPeriodo;
+
+    for (final m in movsOrdenados) {
+      final mFecha = DateTime.fromMillisecondsSinceEpoch(m.fecha);
+      final mDia = DateTime(mFecha.year, mFecha.month, mFecha.day);
+
+      if (mDia.isBefore(inicioDia)) {
+        capitalRastreado = m.saldoCapitalResultante;
+        continue;
+      }
+
+      if (!mDia.isAfter(finDia)) {
+        // Desembolso adicional (excluyendo el primer desembolso de creación)
+        if (m.tipo == TipoMovimiento.desembolso && m.id != primerDesembolsoId) {
+          final montoD = m.debe ?? Money.zero;
+          if (montoD.isPositive) {
+            sumaDesembolsosNuevosCents += montoD.cents;
+            final diasActivo = finDia.difference(mDia).inDays.clamp(1, diasReferenciaPeriodo);
+            tramosDesembolsos.add(TramoDesembolso(
+              monto: montoD,
+              diasActivo: diasActivo,
+              etiqueta: m.detalle,
+              fechaDesembolso: mFecha,
+              movimientoOrigenId: m.id,
+              tipo: TipoTramoInteres.desembolso,
+            ));
+          }
+        } else if (m.tipo == TipoMovimiento.pago && m.saldoCapitalResultante < capitalRastreado) {
+          // Hubo amortización a capital
+          final montoAmortizado = capitalRastreado - m.saldoCapitalResultante;
+          if (montoAmortizado.isPositive) {
+            final diasActivo = mDia.difference(inicioDia).inDays.clamp(1, diasReferenciaPeriodo);
+            tramosAmortizaciones.add(TramoDesembolso(
+              monto: montoAmortizado,
+              diasActivo: diasActivo,
+              etiqueta: 'Capital amortizado (${montoAmortizado.formatBs()})',
+              fechaDesembolso: mFecha,
+              movimientoOrigenId: m.id,
+              tipo: TipoTramoInteres.amortizacion,
+              capitalPrevio: capitalRastreado,
+            ));
+          }
+        }
+        capitalRastreado = m.saldoCapitalResultante;
+      }
+    }
+
+    // 4. Si no hubo ni desembolsos ni amortizaciones intermedias
+    if (tramosDesembolsos.isEmpty && tramosAmortizaciones.isEmpty) {
+      if (capitalRastreado.isZero || capitalRastreado.isNegative) return const [];
+      return [
+        TramoDesembolso(
+          monto: capitalRastreado,
+          diasActivo: diasTotales.clamp(1, diasReferenciaPeriodo),
+          etiqueta: 'Capital base activo',
+          tipo: TipoTramoInteres.base,
+        ),
+      ];
+    }
+
+    // 5. El capital base activo que duró todo el período
+    final capitalBaseCents = capitalRastreado.cents - sumaDesembolsosNuevosCents;
+    final List<TramoDesembolso> tramos = [];
+
+    if (capitalBaseCents > 0) {
+      tramos.add(TramoDesembolso(
+        monto: Money.fromCents(capitalBaseCents),
+        diasActivo: diasTotales.clamp(1, diasReferenciaPeriodo),
+        etiqueta: 'Capital base activo',
+        tipo: TipoTramoInteres.base,
+      ));
+    }
+
+    // Agregar desembolsos adicionales
+    tramos.addAll(tramosDesembolsos);
+
+    // Agregar amortizaciones
+    tramos.addAll(tramosAmortizaciones);
+
+    return tramos;
   }
 
   /// Imputa un abono o pago según la regla en cascada estándar (Primero Interés, luego Capital).

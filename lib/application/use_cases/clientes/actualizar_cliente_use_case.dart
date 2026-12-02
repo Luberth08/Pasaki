@@ -74,7 +74,8 @@ class ActualizarClienteUseCase {
       }
     }
 
-    final clienteActualizado = clienteActual.copyWith(
+    final clienteActualizado = Cliente(
+      id: clienteActual.id,
       nombre: nombreLimpio,
       apellido: apellido?.trim().isNotEmpty == true ? apellido!.trim() : null,
       alias: alias?.trim().isNotEmpty == true ? alias!.trim() : null,
@@ -83,8 +84,10 @@ class ActualizarClienteUseCase {
       direccion: direccion?.trim().isNotEmpty == true ? direccion!.trim() : null,
       genero: genero?.trim().isNotEmpty == true ? genero!.trim() : null,
       fechaNacimiento: fechaNacimiento,
+      ingresoMensual: clienteActual.ingresoMensual,
       esListaNegra: esListaNegra,
       contactos: contactos,
+      createdAt: clienteActual.createdAt,
       updatedAt: DateTime.now().millisecondsSinceEpoch,
     );
 

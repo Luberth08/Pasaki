@@ -97,11 +97,15 @@ class CalculadorFechasCorte {
   }
 
   /// Calcula la fecha del SIGUIENTE corte a partir de una fecha de corte previa.
-  /// [diaMesReferencia]: Preserva el día original pactado para meses de distinta duración (ej. 31 de Enero -> 28 Febrero -> 31 Marzo).
+  /// [diaMesReferencia]: Preserva el día original pactado para meses de distinta duración o cortes ad-hoc.
+  /// [diaSemanaReferencia]: Preserva el día de la semana original para préstamos semanales (1 = Lunes, ..., 7 = Domingo).
+  /// [mesAnualReferencia]: Preserva el mes del corte anual pactado.
   static DateTime calcularSiguienteCorte({
     required DateTime cortePrevio,
     required PeriodoTasa periodo,
     int? diaMesReferencia,
+    int? diaSemanaReferencia,
+    int? mesAnualReferencia,
   }) {
     final base = DateTime(cortePrevio.year, cortePrevio.month, cortePrevio.day);
 
@@ -110,42 +114,65 @@ class CalculadorFechasCorte {
         return base.add(const Duration(days: 1));
 
       case PeriodoTasa.semanal:
-        return base.add(const Duration(days: 7));
+        final diaTarget = diaSemanaReferencia ?? base.weekday;
+        int diasHasta = (diaTarget - base.weekday) % 7;
+        if (diasHasta <= 0) diasHasta += 7;
+        return base.add(Duration(days: diasHasta));
 
       case PeriodoTasa.quincenal:
-        // Si el corte previo fue el día 15 -> el siguiente es fin de mes
-        if (base.day == 15) {
-          final finMes = diasEnMes(base.year, base.month);
-          return DateTime(base.year, base.month, finMes);
+        // Quincenal estándar: día 15 y fin de mes
+        if (base.day < 15) {
+          return DateTime(base.year, base.month, 15);
         } else {
-          // Si fue fin de mes -> el siguiente es el 15 del mes siguiente
-          int nextMonth = base.month + 1;
-          int nextYear = base.year;
-          if (nextMonth > 12) {
-            nextMonth = 1;
-            nextYear++;
+          final finMes = diasEnMes(base.year, base.month);
+          if (base.day < finMes) {
+            return DateTime(base.year, base.month, finMes);
+          } else {
+            // Ya es fin de mes -> día 15 del siguiente mes
+            int nextMonth = base.month + 1;
+            int nextYear = base.year;
+            if (nextMonth > 12) {
+              nextMonth = 1;
+              nextYear++;
+            }
+            return DateTime(nextYear, nextMonth, 15);
           }
-          return DateTime(nextYear, nextMonth, 15);
         }
 
       case PeriodoTasa.mensual:
+        final diaDeseado = diaMesReferencia ?? base.day;
+        final maxDiasMesActual = diasEnMes(base.year, base.month);
+        final diaAjustadoMesActual = min(diaDeseado, maxDiasMesActual);
+
+        // Si hoy aún no alcanzó el día deseado del mes actual, el próximo corte es en este mes
+        if (base.day < diaAjustadoMesActual) {
+          return DateTime(base.year, base.month, diaAjustadoMesActual);
+        }
+
+        // Si ya pasó el día deseado en este mes -> se proyecta al mes siguiente
         int nextMonth = base.month + 1;
         int nextYear = base.year;
         if (nextMonth > 12) {
           nextMonth = 1;
           nextYear++;
         }
-        final diaDeseado = diaMesReferencia ?? base.day;
-        final maxDias = diasEnMes(nextYear, nextMonth);
-        final diaAjustado = min(diaDeseado, maxDias);
-        return DateTime(nextYear, nextMonth, diaAjustado);
+        final maxDiasNext = diasEnMes(nextYear, nextMonth);
+        final diaAjustadoNext = min(diaDeseado, maxDiasNext);
+        return DateTime(nextYear, nextMonth, diaAjustadoNext);
 
       case PeriodoTasa.anual:
-        final nextYear = base.year + 1;
-        final maxDias = diasEnMes(nextYear, base.month);
+        final mesTarget = mesAnualReferencia ?? base.month;
         final diaDeseado = diaMesReferencia ?? base.day;
-        final diaAjustado = min(diaDeseado, maxDias);
-        return DateTime(nextYear, base.month, diaAjustado);
+        final maxDiasEsteAnio = diasEnMes(base.year, mesTarget);
+        final fechaEsteAnio = DateTime(base.year, mesTarget, min(diaDeseado, maxDiasEsteAnio));
+
+        if (base.isBefore(fechaEsteAnio)) {
+          return fechaEsteAnio;
+        } else {
+          final nextYear = base.year + 1;
+          final maxDiasNext = diasEnMes(nextYear, mesTarget);
+          return DateTime(nextYear, mesTarget, min(diaDeseado, maxDiasNext));
+        }
     }
   }
 

@@ -11,53 +11,72 @@ import 'devengar_intereses_use_case.dart';
 class VerificarYDevengarAutomaticoUseCase {
   final IPrestamoRepository prestamoRepository;
   final DevengarInteresesUseCase devengarInteresesUseCase;
+  final MotorFinanciero motorFinanciero;
 
   const VerificarYDevengarAutomaticoUseCase({
     required this.prestamoRepository,
     required this.devengarInteresesUseCase,
+    this.motorFinanciero = const MotorFinanciero(),
   });
 
   /// Ejecuta la verificación temporal. Retorna la cantidad de períodos devengados automáticamente.
-  Future<int> execute({DateTime? fechaReferencia}) async {
+  Future<int> execute({DateTime? fechaReferencia, int? prestamoId}) async {
     final now = fechaReferencia ?? DateTime.now();
-    final prestamos = await prestamoRepository.obtenerActivos();
+    var prestamos = await prestamoRepository.obtenerActivos();
+    if (prestamoId != null) {
+      prestamos = prestamos.where((p) => p.id == prestamoId).toList();
+    }
     int periodosDevengados = 0;
 
     for (final prestamo in prestamos) {
-      if (!prestamo.isActivo || prestamo.saldoActual.saldoCapital.isZero) {
+      var prestamoActual = prestamo;
+      if (!prestamoActual.isActivo || prestamoActual.saldoActual.saldoCapital.isZero) {
         continue;
       }
 
-      final movimientos = await prestamoRepository.obtenerMovimientos(prestamo.id!);
+      var movimientos = await prestamoRepository.obtenerMovimientos(prestamo.id!);
 
-      // Buscar la última fecha de devengamiento (o la fecha de inicio del préstamo)
-      final movimientosDevengamiento = movimientos
-          .where((m) => m.tipo == TipoMovimiento.interesGenerado)
-          .toList();
-
-      int ultimaFechaMs;
-      final bool esPrimerDevengamiento = movimientosDevengamiento.isEmpty;
-      if (!esPrimerDevengamiento) {
-        movimientosDevengamiento.sort((a, b) => b.fecha.compareTo(a.fecha));
-        ultimaFechaMs = movimientosDevengamiento.first.fecha;
-      } else {
-        ultimaFechaMs = prestamo.fechaInicio;
+      // Buscar la última fecha de corte/hito (devengamiento, reestructuración o inicio del préstamo)
+      int ultimaFechaMs = prestamo.fechaInicio;
+      for (final m in movimientos) {
+        if ((m.tipo == TipoMovimiento.interesGenerado ||
+                m.tipo == TipoMovimiento.reestructuracion) &&
+            m.fecha > ultimaFechaMs) {
+          ultimaFechaMs = m.fecha;
+        }
       }
 
       DateTime cursorFecha = DateTime.fromMillisecondsSinceEpoch(ultimaFechaMs);
       DateTime proximoCierre;
 
-      if (esPrimerDevengamiento && prestamo.fechaPrimerCorte != null) {
+      int? diaMesRef;
+      int? diaSemanaRef;
+      int? mesAnualRef;
+
+      if (prestamo.fechaPrimerCorte != null) {
+        final refObj = DateTime.fromMillisecondsSinceEpoch(prestamo.fechaPrimerCorte!);
+        diaMesRef = refObj.day;
+        diaSemanaRef = refObj.weekday;
+        mesAnualRef = refObj.month;
+      } else {
+        final inicioObj = DateTime.fromMillisecondsSinceEpoch(prestamo.fechaInicio);
+        diaSemanaRef = inicioObj.weekday;
+        // Para mensual estándar sin corte explícito, el ciclo se asienta al día 1 de cada mes
+        diaMesRef = prestamo.tasa.periodo == PeriodoTasa.mensual ? 1 : inicioObj.day;
+        mesAnualRef = inicioObj.month;
+      }
+
+      if (prestamo.fechaPrimerCorte != null &&
+          DateTime.fromMillisecondsSinceEpoch(prestamo.fechaPrimerCorte!).isAfter(cursorFecha)) {
         proximoCierre = DateTime.fromMillisecondsSinceEpoch(prestamo.fechaPrimerCorte!);
-      } else if (prestamo.fechaPrimerCorte != null) {
-        final diaRef = DateTime.fromMillisecondsSinceEpoch(prestamo.fechaPrimerCorte!).day;
+      } else {
         proximoCierre = CalculadorFechasCorte.calcularSiguienteCorte(
           cortePrevio: cursorFecha,
           periodo: prestamo.tasa.periodo,
-          diaMesReferencia: diaRef,
+          diaMesReferencia: diaMesRef,
+          diaSemanaReferencia: diaSemanaRef,
+          mesAnualReferencia: mesAnualRef,
         );
-      } else {
-        proximoCierre = calcularProximaFecha(cursorFecha, prestamo.tasa.periodo);
       }
 
       while (!proximoCierre.isAfter(now)) {
@@ -65,43 +84,17 @@ class VerificarYDevengarAutomaticoUseCase {
         final proximoCierreDia = DateTime(proximoCierre.year, proximoCierre.month, proximoCierre.day);
         final diasTranscurridos = proximoCierreDia.difference(cursorDia).inDays;
 
-        // Identificar si hubo desembolsos adicionales en este período
-        final movimientosDesembolso = movimientos
-            .where((m) => m.tipo == TipoMovimiento.desembolso)
-            .toList()
-          ..sort((a, b) => a.id != null && b.id != null ? a.id!.compareTo(b.id!) : a.fecha.compareTo(b.fecha));
-
-        final primerDesembolsoId = movimientosDesembolso.isNotEmpty ? movimientosDesembolso.first.id : null;
-
-        final desembolsosEnPeriodo = movimientos.where((m) {
-          if (m.tipo != TipoMovimiento.desembolso) return false;
-          if (m.id == primerDesembolsoId) return false; // Excluir desembolso inicial de creación
-          final fechaM = DateTime.fromMillisecondsSinceEpoch(m.fecha);
-          final fechaMDia = DateTime(fechaM.year, fechaM.month, fechaM.day);
-          return !fechaMDia.isBefore(cursorDia) && !fechaMDia.isAfter(proximoCierreDia);
-        }).toList();
-
         List<TramoDesembolso>? tramos;
-        if (prestamo.prorratearInteres && desembolsosEnPeriodo.isNotEmpty) {
-          tramos = [];
-          int sumaDesembolsosNuevosCents = 0;
-          for (final d in desembolsosEnPeriodo) {
-            final montoD = d.debe ?? Money.zero;
-            sumaDesembolsosNuevosCents += montoD.cents;
-            final fechaD = DateTime.fromMillisecondsSinceEpoch(d.fecha);
-            final fechaDDia = DateTime(fechaD.year, fechaD.month, fechaD.day);
-            final diasActivo = proximoCierreDia.difference(fechaDDia).inDays.clamp(1, prestamo.tasa.periodo.diasReferencia);
-            tramos.add(TramoDesembolso(monto: montoD, diasActivo: diasActivo));
-          }
-
-          final capitalActual = prestamo.saldoActual.saldoCapital;
-          final capitalBaseCents = capitalActual.cents - sumaDesembolsosNuevosCents;
-          if (capitalBaseCents > 0) {
-            final diasBase = diasTranscurridos.clamp(1, prestamo.tasa.periodo.diasReferencia);
-            tramos.insert(0, TramoDesembolso(
-              monto: Money.fromCents(capitalBaseCents),
-              diasActivo: diasBase,
-            ));
+        if (prestamo.prorratearInteres) {
+          final tramosCalculados = motorFinanciero.calcularTramosPeriodo(
+            fechaInicioPeriodo: cursorDia,
+            fechaFinPeriodo: proximoCierreDia,
+            diasReferenciaPeriodo: prestamo.tasa.periodo.diasReferencia,
+            movimientos: movimientos,
+            capitalInicialPeriodo: prestamo.capitalInicial,
+          );
+          if (tramosCalculados.isNotEmpty) {
+            tramos = tramosCalculados;
           }
         }
 
@@ -109,33 +102,62 @@ class VerificarYDevengarAutomaticoUseCase {
             ((tramos != null && tramos.isNotEmpty) ||
                 diasTranscurridos < prestamo.tasa.periodo.diasReferencia);
 
-        final glosa = (tramos != null && tramos.isNotEmpty)
-            ? 'Devengamiento con prorrateo de desembolsos adicionales'
+        final glosa = (tramos != null && tramos.length > 1)
+            ? 'Devengamiento con prorrateo por tramos (${tramos.length} tramos)'
             : (esProrrateado
                 ? 'Devengamiento prorrateado ($diasTranscurridos días de ${prestamo.tasa.periodo.diasReferencia})'
                 : 'Devengamiento automático (${prestamo.tasa.periodo.etiqueta.toLowerCase()})');
 
-        await devengarInteresesUseCase.execute(
-          prestamoId: prestamo.id!,
+        Money? capitalBasePactado;
+        if (!prestamo.prorratearInteres) {
+          // Determinar capital al inicio del ciclo
+          final movsPrevios = movimientos.where((m) {
+            final mDia = DateTime.fromMillisecondsSinceEpoch(m.fecha);
+            final mDiaNorm = DateTime(mDia.year, mDia.month, mDia.day);
+            return !mDiaNorm.isAfter(cursorDia);
+          }).toList();
+          final capInicio = movsPrevios.isNotEmpty
+              ? movsPrevios.last.saldoCapitalResultante
+              : prestamo.capitalInicial;
+
+          // Sumar desembolsos adicionales dentro del ciclo
+          final desembolsosNuevos = movimientos.where((m) {
+            if (m.tipo != TipoMovimiento.desembolso) return false;
+            final mDia = DateTime.fromMillisecondsSinceEpoch(m.fecha);
+            final mDiaNorm = DateTime(mDia.year, mDia.month, mDia.day);
+            return mDiaNorm.isAfter(cursorDia) && !mDiaNorm.isAfter(proximoCierreDia);
+          });
+          int extraCents = 0;
+          for (final d in desembolsosNuevos) {
+            extraCents += (d.debe ?? Money.zero).cents;
+          }
+          final capEsperado = Money.fromCents(capInicio.cents + extraCents);
+          if (capEsperado > prestamoActual.saldoActual.saldoCapital) {
+            capitalBasePactado = capEsperado;
+          }
+        }
+
+        final saldoNuevo = await devengarInteresesUseCase.execute(
+          prestamoId: prestamoActual.id!,
           diasTranscurridos: diasTranscurridos,
           fecha: proximoCierre.millisecondsSinceEpoch,
           detalle: glosa,
           tramosProrrateo: tramos,
+          capitalBase: capitalBasePactado,
         );
 
+        movimientos = await prestamoRepository.obtenerMovimientos(prestamo.id!);
+        prestamoActual = prestamoActual.copyWith(saldoActual: saldoNuevo);
         periodosDevengados++;
         cursorFecha = proximoCierre;
 
-        if (prestamo.fechaPrimerCorte != null) {
-          final diaRef = DateTime.fromMillisecondsSinceEpoch(prestamo.fechaPrimerCorte!).day;
-          proximoCierre = CalculadorFechasCorte.calcularSiguienteCorte(
-            cortePrevio: cursorFecha,
-            periodo: prestamo.tasa.periodo,
-            diaMesReferencia: diaRef,
-          );
-        } else {
-          proximoCierre = calcularProximaFecha(cursorFecha, prestamo.tasa.periodo);
-        }
+        proximoCierre = CalculadorFechasCorte.calcularSiguienteCorte(
+          cortePrevio: cursorFecha,
+          periodo: prestamo.tasa.periodo,
+          diaMesReferencia: diaMesRef,
+          diaSemanaReferencia: diaSemanaRef,
+          mesAnualReferencia: mesAnualRef,
+        );
       }
     }
 

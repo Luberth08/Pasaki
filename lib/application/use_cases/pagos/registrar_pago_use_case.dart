@@ -19,6 +19,7 @@ class RegistrarPagoUseCase {
     Money? montoACapital,
     Money? montoAInteres,
     String? detalle,
+    String? pagadorNombre,
     int? fecha,
   }) async {
     if (!montoPagado.isPositive) {
@@ -56,8 +57,11 @@ class RegistrarPagoUseCase {
     }
 
     final fechaOperacion = fecha ?? DateTime.now().millisecondsSinceEpoch;
+    final String sufijoPagador = (pagadorNombre != null && pagadorNombre.trim().isNotEmpty)
+        ? ' [Pagado por: ${pagadorNombre.trim()}]'
+        : '';
     final glosa = detalle ??
-        'Pago recibido (Interés: ${distribucion.abonadoAInteres.formatBs()}, Capital: ${distribucion.abonadoACapital.formatBs()})';
+        'Pago recibido$sufijoPagador (Interés: ${distribucion.abonadoAInteres.formatBs()}, Capital: ${distribucion.abonadoACapital.formatBs()})';
 
     await prestamoRepository.registrarPagoTransaccional(
       prestamoId: prestamoId,

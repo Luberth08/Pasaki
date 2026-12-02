@@ -1,19 +1,20 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../../core/di/service_locator.dart';
 import '../../../core/domain/money.dart';
 import '../../../core/theme/app_colors.dart';
+import '../../../core/theme/app_typography.dart';
 import '../../../domain/models/cliente.dart';
+import '../../../domain/models/perfil_prestamista.dart';
 import '../../../domain/models/prestamo.dart';
-import '../../widgets/metric_card.dart';
+import '../caja/movimientos_caja_screen.dart';
 import '../clientes/detalle_cliente_screen.dart';
+import '../clientes/lista_clientes_screen.dart';
 import '../clientes/registro_cliente_screen.dart';
-import '../cobro/cobro_screen.dart';
 import '../configuracion/configuracion_screen.dart';
+import '../perfil/perfil_screen.dart';
 import '../prestamos/crear_prestamo_screen.dart';
 import '../prestamos/detalle_prestamo_screen.dart';
-
-enum FiltroCliente { todos, alDia, atrasados }
+import '../prestamos/lista_prestamos_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -22,82 +23,57 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
-  int _tabIndex = 0; // 0 = Inicio, 1 = Clientes
-  final _searchCtrl = TextEditingController();
-  String _searchQuery = '';
-  bool _buscando = false;
-  Timer? _debounceTimer;
+class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateMixin {
+  bool _ocultarSaldos = true;
+  bool _cargando = true;
+  bool _primerArranque = true;
 
-  FiltroCliente _filtroSeleccionado = FiltroCliente.todos;
+  late final AnimationController _shimmerController;
+  late final Animation<double> _shimmerAnimation;
 
   List<Cliente> _clientes = [];
-  Map<int, List<Prestamo>> _prestamosPorCliente = {};
   List<Prestamo> _prestamosActivos = [];
+  PerfilPrestamista? _perfil;
 
   Money _totalCapitalPrestado = Money.zero;
   Money _totalInteresPendiente = Money.zero;
-  bool _cargando = true;
-  late final PageController _pageController;
 
   @override
   void initState() {
     super.initState();
-    _pageController = PageController(initialPage: _tabIndex);
-    _cargarDatos(mostrarSpinner: true);
+    _shimmerController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 900),
+    )..repeat(reverse: true);
+    _shimmerAnimation = Tween<double>(begin: 0.35, end: 0.85).animate(
+      CurvedAnimation(parent: _shimmerController, curve: Curves.easeInOut),
+    );
+    _cargarDatos(primerArranque: true);
   }
 
   @override
   void dispose() {
-    _pageController.dispose();
-    _debounceTimer?.cancel();
-    _searchCtrl.dispose();
+    _shimmerController.dispose();
     super.dispose();
   }
 
-  void _onSearchChanged(String val) {
-    _debounceTimer?.cancel();
-    final queryLimpia = val.trim().toLowerCase();
-
-    if (queryLimpia.isEmpty) {
-      setState(() {
-        _searchQuery = '';
-        _buscando = false;
-      });
-      return;
-    }
-
-    setState(() {
-      _buscando = true;
-    });
-
-    // Debounce óptimo de producción (250 ms)
-    _debounceTimer = Timer(const Duration(milliseconds: 250), () {
-      if (mounted) {
-        setState(() {
-          _searchQuery = queryLimpia;
-          _buscando = false;
-        });
-      }
-    });
-  }
-
-  Future<void> _cargarDatos({bool mostrarSpinner = false}) async {
-    if (mostrarSpinner) {
+  Future<void> _cargarDatos({bool primerArranque = false}) async {
+    if (primerArranque) {
       setState(() => _cargando = true);
     }
+
+
     // Evaluación perezosa (Lazy Catch-Up): Devenga intereses de ciclos vencidos automáticamente
     await ServiceLocator.verificarYDevengarAutomatico.execute();
 
-    final clientes = await ServiceLocator.buscarClientes.execute();
-    final prestamosActivos = await ServiceLocator.prestamoRepo.obtenerActivos();
+    final clientes = await ServiceLocator.clienteRepo.obtenerTodos();
+    final prestamos = await ServiceLocator.prestamoRepo.obtenerActivos();
+    final perfil = await ServiceLocator.perfilRepo.obtenerPerfil();
 
-    final Map<int, List<Prestamo>> mapa = {};
     Money capTotal = Money.zero;
     Money intTotal = Money.zero;
 
-    for (final p in prestamosActivos) {
-      mapa.putIfAbsent(p.clienteId, () => []).add(p);
+    for (final p in prestamos) {
       capTotal = capTotal + p.saldoActual.saldoCapital;
       intTotal = intTotal + p.saldoActual.saldoInteres;
     }
@@ -105,118 +81,122 @@ class _HomeScreenState extends State<HomeScreen> {
     if (mounted) {
       setState(() {
         _clientes = clientes;
-        _prestamosActivos = prestamosActivos;
-        _prestamosPorCliente = mapa;
+        _prestamosActivos = prestamos;
+        _perfil = perfil;
         _totalCapitalPrestado = capTotal;
         _totalInteresPendiente = intTotal;
         _cargando = false;
+        _primerArranque = false;
       });
     }
   }
 
-  List<Cliente> get _clientesFiltrados {
-    List<Cliente> lista = _clientes;
-
-    if (_searchQuery.isNotEmpty) {
-      lista = lista.where((c) {
-        final matchNombre = c.nombre.toLowerCase().contains(_searchQuery);
-        final matchApellido = c.apellido?.toLowerCase().contains(_searchQuery) ?? false;
-        final matchAlias = c.alias?.toLowerCase().contains(_searchQuery) ?? false;
-        final matchTelefono = c.telefonoPrincipal.contains(_searchQuery);
-        final matchCi = c.ci?.toLowerCase().contains(_searchQuery) ?? false;
-        final matchContactos = c.contactos.any(
-          (ct) =>
-              ct.telefono.contains(_searchQuery) ||
-              (ct.etiqueta?.toLowerCase().contains(_searchQuery) ?? false),
-        );
-        return matchNombre ||
-            matchApellido ||
-            matchAlias ||
-            matchTelefono ||
-            matchCi ||
-            matchContactos;
-      }).toList();
-    }
-
-    switch (_filtroSeleccionado) {
-      case FiltroCliente.todos:
-        return lista;
-      case FiltroCliente.alDia:
-        return lista.where((c) {
-          final prestamos = _prestamosPorCliente[c.id] ?? [];
-          return prestamos.isNotEmpty && prestamos.every((p) => p.saldoActual.saldoInteres.isZero);
-        }).toList();
-      case FiltroCliente.atrasados:
-        return lista.where((c) {
-          final prestamos = _prestamosPorCliente[c.id] ?? [];
-          return prestamos.any((p) => p.saldoActual.saldoInteres.isPositive);
-        }).toList();
-    }
+  List<Prestamo> get _prestamosPrioritarios {
+    // Ordenar con prioridad: primero los que tienen mora/interés acumulado, luego por monto
+    final lista = List<Prestamo>.from(_prestamosActivos);
+    lista.sort((a, b) {
+      final moraA = a.saldoActual.saldoInteres.isPositive;
+      final moraB = b.saldoActual.saldoInteres.isPositive;
+      if (moraA && !moraB) return -1;
+      if (!moraA && moraB) return 1;
+      return b.saldoActual.totalDeuda.cents.compareTo(a.saldoActual.totalDeuda.cents);
+    });
+    return lista;
   }
 
-  void _abrirModalCreacion() {
+  void _mostrarMenuAccionRapida() {
     showModalBottomSheet(
       context: context,
-      backgroundColor: Colors.transparent,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
       builder: (ctx) {
-        return Container(
-          padding: const EdgeInsets.all(24),
-          decoration: const BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: AppColors.divider,
-                  borderRadius: BorderRadius.circular(2),
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 44,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 18),
+                    decoration: BoxDecoration(
+                      color: AppColors.borderStrong,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 16),
-              const Text(
-                '¿Qué querés registrar?',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppColors.primaryDark),
-              ),
-              const SizedBox(height: 16),
-              ListTile(
-                leading: const CircleAvatar(
-                  backgroundColor: AppColors.accentLight,
-                  child: Icon(Icons.person_add, color: AppColors.primary),
+                const Padding(
+                  padding: EdgeInsets.only(left: 8, right: 8, bottom: 12),
+                  child: Text(
+                    'Acciones Rápidas',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                      color: AppColors.primaryDark,
+                    ),
+                  ),
                 ),
-                title: const Text('Registrar Nuevo Cliente', style: TextStyle(fontWeight: FontWeight.bold)),
-                subtitle: const Text('Crear ficha con nombre, teléfono y alias'),
-                onTap: () async {
-                  Navigator.pop(ctx);
-                  final res = await Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const RegistroClienteScreen()),
-                  );
-                  if (res != null) _cargarDatos();
-                },
-              ),
-              const Divider(),
-              ListTile(
-                leading: const CircleAvatar(
-                  backgroundColor: AppColors.accentLight,
-                  child: Icon(Icons.add_card, color: AppColors.primary),
+                ListTile(
+                  leading: Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: const BoxDecoration(
+                      color: AppColors.accentLight,
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.person_add_alt_1_outlined,
+                      color: AppColors.primary,
+                    ),
+                  ),
+                  title: const Text(
+                    'Registrar Nuevo Cliente',
+                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+                  ),
+                  subtitle: const Text('Crear ficha con teléfonos y contacto'),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    final res = await Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const RegistroClienteScreen()),
+                    );
+                    if (res != null) _cargarDatos();
+                  },
                 ),
-                title: const Text('Desembolsar Nuevo Préstamo', style: TextStyle(fontWeight: FontWeight.bold)),
-                subtitle: const Text('Configurar capital, tasa y modalidad'),
-                onTap: () async {
-                  Navigator.pop(ctx);
-                  final res = await Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const CrearPrestamoScreen()),
-                  );
-                  if (res != null) _cargarDatos();
-                },
-              ),
-              const SizedBox(height: 8),
-            ],
+                const Divider(height: 16),
+                ListTile(
+                  leading: Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: const BoxDecoration(
+                      color: AppColors.desembolsoContainer,
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.add_card_outlined,
+                      color: AppColors.desembolso,
+                    ),
+                  ),
+                  title: const Text(
+                    'Desembolsar Nuevo Préstamo',
+                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+                  ),
+                  subtitle: const Text('Definir capital, tasa, modalidad y garantías'),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    final res = await Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const CrearPrestamoScreen()),
+                    );
+                    if (res != null) _cargarDatos();
+                  },
+                ),
+                const SizedBox(height: 8),
+              ],
+            ),
           ),
         );
       },
@@ -225,389 +205,296 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final totalCartera = _totalCapitalPrestado + _totalInteresPendiente;
+
     return Scaffold(
-      appBar: _tabIndex == 2
-          ? null
-          : AppBar(
-              title: Row(
-                children: [
-                  const Icon(Icons.account_balance_wallet, color: AppColors.accentLight),
-                  const SizedBox(width: 10),
-                  Text(
-                    _tabIndex == 0 ? 'PasaKi' : 'Clientes',
-                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 22),
-                  ),
-                ],
-              ),
-              actions: [
-                IconButton(
-                  icon: const Icon(Icons.refresh),
-                  onPressed: () => _cargarDatos(mostrarSpinner: true),
-                ),
-              ],
-            ),
-      body: _cargando
-          ? const Center(child: CircularProgressIndicator())
-          : PageView(
-              controller: _pageController,
-              onPageChanged: (idx) {
-                setState(() {
-                  _tabIndex = idx;
-                });
-                if (idx == 0 || idx == 1) {
-                  _cargarDatos();
-                }
-              },
-              children: [
-                _buildTabInicio(),
-                _buildTabClientes(),
-                const ConfiguracionScreen(),
-              ],
-            ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tabIndex,
-        onDestinationSelected: (idx) {
-          setState(() {
-            _tabIndex = idx;
-          });
-          _pageController.animateToPage(
-            idx,
-            duration: const Duration(milliseconds: 250),
-            curve: Curves.easeInOut,
-          );
-          if (idx == 0 || idx == 1) {
-            _cargarDatos();
-          }
-        },
-        indicatorColor: AppColors.accentLight,
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.home_outlined),
-            selectedIcon: Icon(Icons.home, color: AppColors.primary),
-            label: 'Inicio',
+      drawer: _buildDrawer(),
+      appBar: AppBar(
+        leading: Builder(
+          builder: (ctx) => IconButton(
+            icon: const Icon(Icons.menu_rounded),
+            tooltip: 'Menú principal',
+            onPressed: () => Scaffold.of(ctx).openDrawer(),
           ),
-          NavigationDestination(
-            icon: Icon(Icons.people_outline),
-            selectedIcon: Icon(Icons.people, color: AppColors.primary),
-            label: 'Clientes',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings, color: AppColors.primary),
-            label: 'Configuración',
+        ),
+        title: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.account_balance_wallet_outlined, size: 22, color: AppColors.accentLight),
+            SizedBox(width: 8),
+            Text(
+              'PasaKi',
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 20, letterSpacing: 0.5),
+            ),
+          ],
+        ),
+        centerTitle: true,
+        actions: [
+          IconButton(
+            icon: Icon(
+              _ocultarSaldos ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+              color: Colors.white,
+            ),
+            tooltip: _ocultarSaldos ? 'Mostrar cifras' : 'Ocultar cifras (Privacidad)',
+            onPressed: () {
+              setState(() {
+                _ocultarSaldos = !_ocultarSaldos;
+              });
+            },
           ),
         ],
       ),
-      floatingActionButton: _tabIndex == 2
-          ? null
-          : FloatingActionButton(
-              onPressed: _abrirModalCreacion,
-              tooltip: 'Registrar',
-              child: const Icon(Icons.add, size: 28),
-            ),
-    );
-  }
-
-  /// Pestaña 0: Inicio / Resumen de Cartera y Cobranzas Rápidas
-  Widget _buildTabInicio() {
-    final totalCartera = _totalCapitalPrestado + _totalInteresPendiente;
-
-    return RefreshIndicator(
-      onRefresh: () => _cargarDatos(),
-      child: SingleChildScrollView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+      body: RefreshIndicator(
+        onRefresh: () => _cargarDatos(),
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
           children: [
-            // Resumen de Métricas
-            Row(
-              children: [
-                MetricCard(
-                  label: 'Capital Prestado',
-                  value: _totalCapitalPrestado.formatBs(),
-                  icon: Icons.payments_outlined,
-                  color: AppColors.primary,
-                ),
-                const SizedBox(width: 12),
-                MetricCard(
-                  label: 'Interés por Cobrar',
-                  value: _totalInteresPendiente.formatBs(),
-                  icon: Icons.trending_up,
-                  color: _totalInteresPendiente.isPositive ? AppColors.mora : AppColors.accent,
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-              decoration: BoxDecoration(
-                color: AppColors.primaryDark,
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text(
-                    'TOTAL EN CALLE (CARTERA)',
-                    style: TextStyle(color: AppColors.accentLight, fontSize: 13, fontWeight: FontWeight.bold),
-                  ),
-                  Text(
-                    totalCartera.formatBs(),
-                    style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
-                  ),
-                ],
-              ),
-            ),
+            // 1. HERO DE CARTERA (Tarjetas Esmeralda Ejecutivas)
+            _buildHeroCartera(totalCartera),
+            const SizedBox(height: 20),
+
+            // 2. TRES ACCESOS RÁPIDOS PRINCIPALES
+            _buildAccesosRapidos(),
             const SizedBox(height: 24),
 
-            // Sección de Préstamos Activos con Acceso Directo de Cobro (Regla 3 Toques)
+            // 3. CABECERA DE COBROS Y PRÉSTAMOS PRIORITARIOS
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 const Text(
-                  'Préstamos Activos',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppColors.primaryDark),
+                  'Cobros Prioritarios',
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.bold,
+                    color: AppColors.primaryDark,
+                  ),
                 ),
                 Text(
-                  '${_prestamosActivos.length} activos',
+                  (_cargando && _primerArranque)
+                      ? 'Cargando...'
+                      : '${_prestamosActivos.length} activos',
                   style: const TextStyle(fontSize: 13, color: AppColors.textSecondary),
                 ),
               ],
             ),
             const SizedBox(height: 12),
 
-            if (_prestamosActivos.isEmpty)
-              Container(
-                padding: const EdgeInsets.all(32),
-                alignment: Alignment.center,
-                child: Column(
-                  children: [
-                    Icon(Icons.check_circle_outline, size: 54, color: Colors.grey.shade400),
-                    const SizedBox(height: 10),
-                    const Text('No hay préstamos pendientes de cobro.', style: TextStyle(color: AppColors.textMuted)),
-                  ],
-                ),
-              )
-            else
-              ListView.separated(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                itemCount: _prestamosActivos.length,
-                separatorBuilder: (_, _) => const SizedBox(height: 10),
-                itemBuilder: (ctx, i) {
-                  final p = _prestamosActivos[i];
-                  final saldo = p.saldoActual;
-                  final cliente = _clientes.firstWhere(
-                    (c) => c.id == p.clienteId,
-                    orElse: () => Cliente(
-                      id: p.clienteId,
-                      nombre: 'Cliente #${p.clienteId}',
-                      telefonoPrincipal: '',
-                      createdAt: 0,
-                      updatedAt: 0,
-                    ),
-                  );
-                  final tieneMora = saldo.saldoInteres.isPositive;
-
-                  return InkWell(
-                    onTap: () async {
-                      await Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => DetallePrestamoScreen(prestamoId: p.id!),
-                        ),
-                      );
-                      _cargarDatos();
-                    },
-                    borderRadius: BorderRadius.circular(16),
-                    child: Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: tieneMora ? AppColors.mora.withOpacity(0.4) : AppColors.divider,
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          CircleAvatar(
-                            radius: 22,
-                            backgroundColor: tieneMora ? AppColors.moraLight : AppColors.accentLight,
-                            child: Icon(
-                              tieneMora ? Icons.warning_amber_rounded : Icons.monetization_on_outlined,
-                              color: tieneMora ? AppColors.mora : AppColors.primary,
-                            ),
-                          ),
-                          const SizedBox(width: 14),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  cliente.nombreVisual,
-                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  'Capital: ${saldo.saldoCapital.formatBs()} | Int: ${saldo.saldoInteres.formatBs()}',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: tieneMora ? AppColors.mora : AppColors.textSecondary,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              Text(
-                                saldo.totalDeuda.formatBs(),
-                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: AppColors.primaryDark),
-                              ),
-                              const SizedBox(height: 6),
-                              ElevatedButton(
-                                style: ElevatedButton.styleFrom(
-                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                                  minimumSize: Size.zero,
-                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                ),
-                                onPressed: () async {
-                                  final cobrado = await Navigator.push<bool>(
-                                    context,
-                                    MaterialPageRoute(builder: (_) => CobroScreen(prestamo: p)),
-                                  );
-                                  if (cobrado == true) _cargarDatos();
-                                },
-                                child: const Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(Icons.qr_code_2, size: 14),
-                                    SizedBox(width: 4),
-                                    Text('Cobrar', style: TextStyle(fontSize: 12)),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              ),
+            // 4. LISTA DE COBROS / PRÉSTAMOS PRIORITARIOS
+            _buildListaPrioritarios(),
+            const SizedBox(height: 80), // Margen para el FAB
           ],
         ),
+      ),
+      floatingActionButton: FloatingActionButton(
+        onPressed: _mostrarMenuAccionRapida,
+        backgroundColor: AppColors.primary,
+        tooltip: 'Nueva Operación',
+        child: const Icon(Icons.add, size: 28, color: Colors.white),
       ),
     );
   }
 
-  /// Pestaña 1: Clientes (Buscador, Cápsulas de Filtro fijas y Lista Virtualizada)
-  Widget _buildTabClientes() {
-    final filtrados = _clientesFiltrados;
+  /// Menú lateral (Drawer) para opciones secundarias
+  Widget _buildDrawer() {
+    final nombrePrestamista = _perfil?.nombreTitular.trim().isNotEmpty == true
+        ? _perfil!.nombreTitular
+        : 'Administrador';
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // Cabecera Fija: Título, Buscador y Cápsulas de Filtro
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+    return Drawer(
+      backgroundColor: Colors.white,
+      child: ListView(
+        padding: EdgeInsets.zero,
+        children: [
+          DrawerHeader(
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                colors: [AppColors.primaryDark, AppColors.primary],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: const BoxDecoration(
+                    color: Colors.white24,
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.account_balance_wallet_outlined,
+                    color: Colors.white,
+                    size: 28,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  nombrePrestamista,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 2),
+                const Text(
+                  'PasaKi · Microcréditos',
+                  style: TextStyle(
+                    color: AppColors.accentLight,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.account_circle_outlined, color: AppColors.primary),
+            title: const Text('Mi Perfil y Cobro QR'),
+            subtitle: const Text('Datos bancarios e imagen QR'),
+            onTap: () {
+              Navigator.pop(context);
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const PerfilScreen()),
+              ).then((_) => _cargarDatos());
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.settings_outlined, color: AppColors.primary),
+            title: const Text('Configuración General'),
+            subtitle: const Text('Tasa predeterminada y preferencias'),
+            onTap: () {
+              Navigator.pop(context);
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const ConfiguracionScreen()),
+              );
+            },
+          ),
+          const Divider(),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Text(
+              'INFORMACIÓN',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+                color: AppColors.textMuted,
+                letterSpacing: 0.8,
+              ),
+            ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.info_outline, color: AppColors.textSecondary),
+            title: const Text('Acerca de PasaKi'),
+            subtitle: const Text('Versión 1.0.0 · Offline-First'),
+            onTap: () {
+              Navigator.pop(context);
+              showAboutDialog(
+                context: context,
+                applicationName: 'PasaKi',
+                applicationVersion: '1.0.0',
+                applicationIcon: const Icon(Icons.account_balance_wallet, color: AppColors.primary, size: 40),
+                children: const [
+                  Text('Sistema financiero local para gestión integral de microcréditos personales y comerciales.'),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Hero Card con el resumen general de cartera
+  Widget _buildHeroCartera(Money totalCartera) {
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [AppColors.primaryDark, AppColors.primary],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.primary.withValues(alpha: 0.25),
+            blurRadius: 14,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'CARTERA TOTAL ACTIVA',
+            style: TextStyle(
+              color: AppColors.accentLight,
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.8,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            _ocultarSaldos ? '••••••••' : totalCartera.formatBs(),
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 28,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.5,
+            ),
+          ),
+          const SizedBox(height: 16),
+          Container(height: 1, color: Colors.white24),
+          const SizedBox(height: 16),
+          Row(
             children: [
-              const Text(
-                'Clientes',
-                style: TextStyle(
-                  fontSize: 26,
-                  fontWeight: FontWeight.bold,
-                  color: AppColors.primaryDark,
-                ),
-              ),
-              const SizedBox(height: 4),
-              const Text(
-                'Lista de clientes',
-                style: TextStyle(
-                  fontSize: 14,
-                  color: AppColors.textSecondary,
-                ),
-              ),
-              const SizedBox(height: 14),
-
-              // Buscador con icono de lupa y placeholder
-              TextField(
-                controller: _searchCtrl,
-                maxLength: 60,
-                onChanged: _onSearchChanged,
-                decoration: InputDecoration(
-                  counterText: '',
-                  hintText: 'Buscar por nombre, alias o teléfono...',
-                  prefixIcon: const Icon(Icons.search, color: AppColors.primary),
-                  suffixIcon: _buscando
-                      ? const Padding(
-                          padding: EdgeInsets.all(12),
-                          child: SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: AppColors.primary,
-                            ),
-                          ),
-                        )
-                      : (_searchCtrl.text.isNotEmpty
-                          ? IconButton(
-                              icon: const Icon(Icons.clear),
-                              onPressed: () {
-                                _debounceTimer?.cancel();
-                                _searchCtrl.clear();
-                                setState(() {
-                                  _searchQuery = '';
-                                  _buscando = false;
-                                });
-                              },
-                            )
-                          : null),
-                ),
-              ),
-              const SizedBox(height: 12),
-
-              // Cápsulas para filtrar (Filter Chips)
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    FilterChip(
-                      label: Text('Todos (${_clientes.length})'),
-                      selected: _filtroSeleccionado == FiltroCliente.todos,
-                      onSelected: (sel) {
-                        if (sel) setState(() => _filtroSeleccionado = FiltroCliente.todos);
-                      },
-                      selectedColor: AppColors.accentLight,
-                      checkmarkColor: AppColors.primary,
+                    const Text(
+                      'Capital Prestado',
+                      style: TextStyle(color: Colors.white70, fontSize: 12),
                     ),
-                    const SizedBox(width: 8),
-                    FilterChip(
-                      label: const Text('Al día'),
-                      selected: _filtroSeleccionado == FiltroCliente.alDia,
-                      onSelected: (sel) {
-                        if (sel) setState(() => _filtroSeleccionado = FiltroCliente.alDia);
-                      },
-                      selectedColor: AppColors.accentLight,
-                      checkmarkColor: AppColors.primary,
+                    const SizedBox(height: 4),
+                    Text(
+                      _ocultarSaldos ? '••••••' : _totalCapitalPrestado.formatBs(),
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
-                    const SizedBox(width: 8),
-                    FilterChip(
-                      label: const Text('Atrasados'),
-                      selected: _filtroSeleccionado == FiltroCliente.atrasados,
-                      onSelected: (sel) {
-                        if (sel) setState(() => _filtroSeleccionado = FiltroCliente.atrasados);
-                      },
-                      selectedColor: AppColors.moraLight,
-                      checkmarkColor: AppColors.mora,
-                      labelStyle: TextStyle(
-                        color: _filtroSeleccionado == FiltroCliente.atrasados ? AppColors.mora : AppColors.textPrimary,
+                  ],
+                ),
+              ),
+              Container(width: 1, height: 32, color: Colors.white24),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Interés por Cobrar',
+                      style: TextStyle(color: Colors.white70, fontSize: 12),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      _ocultarSaldos ? '••••••' : _totalInteresPendiente.formatBs(),
+                      style: const TextStyle(
+                        color: AppColors.accentLight,
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
                       ),
                     ),
                   ],
@@ -615,187 +502,488 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ],
           ),
-        ),
+        ],
+      ),
+    );
+  }
 
-        // Lista de Clientes Virtualizada con Scroll Independiente
+  /// Tríada de accesos rápidos: Clientes, Préstamos y Movimientos de Caja
+  Widget _buildAccesosRapidos() {
+    return Row(
+      children: [
+        // 1. Clientes
         Expanded(
-          child: RefreshIndicator(
-            onRefresh: () => _cargarDatos(),
-            child: filtrados.isEmpty
-                ? ListView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    padding: const EdgeInsets.all(40),
-                    children: [
-                      Center(
-                        child: Column(
-                          children: [
-                            Icon(
-                              _buscando ? Icons.search : Icons.person_off_outlined,
-                              size: 54,
-                              color: Colors.grey.shade400,
-                            ),
-                            const SizedBox(height: 12),
-                            Text(
-                              _buscando
-                                  ? 'Buscando clientes...'
-                                  : (_searchQuery.isNotEmpty
-                                      ? 'No se encontraron clientes para "$_searchQuery".'
-                                      : (_clientes.isEmpty
-                                          ? 'No tenés clientes registrados aún.'
-                                          : 'No hay clientes en esta categoría.')),
-                              style: const TextStyle(color: AppColors.textMuted),
-                              textAlign: TextAlign.center,
-                            ),
-                            if (!_buscando && _searchQuery.isEmpty) ...[
-                              const SizedBox(height: 16),
-                              ElevatedButton.icon(
-                                icon: const Icon(Icons.person_add, size: 18),
-                                label: const Text('Registrar Nuevo Cliente'),
-                                onPressed: () async {
-                                  final res = await Navigator.push(
-                                    context,
-                                    MaterialPageRoute(builder: (_) => const RegistroClienteScreen()),
-                                  );
-                                  if (res != null) _cargarDatos();
-                                },
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ],
-                  )
-                : AnimatedOpacity(
-                    opacity: _buscando ? 0.4 : 1.0,
-                    duration: const Duration(milliseconds: 150),
-                    child: ListView.separated(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
-                    itemCount: filtrados.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 10),
-                    itemBuilder: (ctx, i) {
-                      final cliente = filtrados[i];
-                      final prestamosCliente = _prestamosPorCliente[cliente.id] ?? [];
-                      final tienePrestamoActivo = prestamosCliente.isNotEmpty;
+          child: _buildBotonAcceso(
+            titulo: 'Clientes',
+            subtitulo: '${_clientes.length}',
+            icono: Icons.people_alt_outlined,
+            colorIcono: AppColors.primary,
+            colorFondo: AppColors.primaryContainer,
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const ListaClientesScreen()),
+              ).then((_) => _cargarDatos());
+            },
+          ),
+        ),
+        const SizedBox(width: 10),
 
-                      Money deudaTotal = Money.zero;
-                      bool tieneMora = false;
+        // 2. Préstamos
+        Expanded(
+          child: _buildBotonAcceso(
+            titulo: 'Préstamos',
+            subtitulo: '${_prestamosActivos.length} activos',
+            icono: Icons.assignment_outlined,
+            colorIcono: AppColors.desembolso,
+            colorFondo: AppColors.desembolsoContainer,
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const ListaPrestamosScreen()),
+              ).then((_) => _cargarDatos());
+            },
+          ),
+        ),
+        const SizedBox(width: 10),
 
-                      for (final p in prestamosCliente) {
-                        deudaTotal = deudaTotal + p.saldoActual.totalDeuda;
-                        if (p.saldoActual.saldoInteres.isPositive) {
-                          tieneMora = true;
-                        }
-                      }
-
-                      return InkWell(
-                        onTap: () async {
-                          await Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => DetalleClienteScreen(clienteId: cliente.id!),
-                            ),
-                          );
-                          _cargarDatos();
-                        },
-                        borderRadius: BorderRadius.circular(16),
-                        child: Container(
-                          padding: const EdgeInsets.all(16),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(
-                              color: tieneMora ? AppColors.mora.withOpacity(0.4) : AppColors.divider,
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              CircleAvatar(
-                                radius: 24,
-                                backgroundColor: tieneMora
-                                    ? AppColors.moraLight
-                                    : (tienePrestamoActivo ? AppColors.accentLight : AppColors.surfaceElevated),
-                                child: Text(
-                                  cliente.nombre[0].toUpperCase(),
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    color: tieneMora
-                                        ? AppColors.mora
-                                        : (tienePrestamoActivo ? AppColors.primary : AppColors.textSecondary),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 14),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        Expanded(
-                                          child: Text(
-                                            cliente.nombreCompleto,
-                                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                                          ),
-                                        ),
-                                        if (tieneMora)
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                                            decoration: BoxDecoration(
-                                              color: AppColors.mora,
-                                              borderRadius: BorderRadius.circular(8),
-                                            ),
-                                            child: const Text('MORA',
-                                                style: TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold)),
-                                          ),
-                                      ],
-                                    ),
-                                    if (cliente.alias != null)
-                                      Text(
-                                        '"${cliente.alias}"',
-                                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.primary),
-                                      ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      'WhatsApp: ${cliente.telefonoPrincipal}',
-                                      style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.end,
-                                children: [
-                                  Text(
-                                    deudaTotal.formatBs(),
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 16,
-                                      color: tieneMora ? AppColors.mora : AppColors.primaryDark,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    tienePrestamoActivo ? '${prestamosCliente.length} activo(s)' : 'Sin préstamos',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      color: tienePrestamoActivo ? AppColors.primary : AppColors.textMuted,
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                ),
+        // 3. Movimientos / Caja
+        Expanded(
+          child: _buildBotonAcceso(
+            titulo: 'Movimientos',
+            subtitulo: 'Caja',
+            icono: Icons.receipt_long_outlined,
+            colorIcono: AppColors.pago,
+            colorFondo: AppColors.pagoContainer,
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const MovimientosCajaScreen()),
+              );
+            },
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildBotonAcceso({
+    required String titulo,
+    required String subtitulo,
+    required IconData icono,
+    required Color colorIcono,
+    required Color colorFondo,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: AppColors.border),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.02),
+              blurRadius: 6,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Column(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: colorFondo,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icono, color: colorIcono, size: 22),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              titulo,
+              style: const TextStyle(
+                fontWeight: FontWeight.bold,
+                fontSize: 13,
+                color: AppColors.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              subtitulo,
+              style: const TextStyle(
+                fontSize: 11,
+                color: AppColors.textSecondary,
+                fontWeight: FontWeight.w500,
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Lista de préstamos prioritarios para cobranza
+  Widget _buildListaPrioritarios() {
+    if (_cargando && _primerArranque) {
+      return _buildSkeletonPrioritarios();
+    }
+
+    final prioritarios = _prestamosPrioritarios;
+
+    if (prioritarios.isEmpty) {
+      return Container(
+        padding: const EdgeInsets.all(32),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: AppColors.border),
+        ),
+        child: Column(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: const BoxDecoration(
+                color: AppColors.accentLight,
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(
+                Icons.check_circle_outline,
+                size: 36,
+                color: AppColors.primary,
+              ),
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              '¡Todo al día!',
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+                color: AppColors.primaryDark,
+              ),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'No hay préstamos pendientes de cobro en este momento.',
+              style: TextStyle(color: AppColors.textSecondary, fontSize: 13),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
+      );
+    }
+
+    return ListView.separated(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      itemCount: prioritarios.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 10),
+      itemBuilder: (ctx, i) {
+        final p = prioritarios[i];
+        final saldo = p.saldoActual;
+        final cliente = _clientes.firstWhere(
+          (c) => c.id == p.clienteId,
+          orElse: () => Cliente(
+            id: p.clienteId,
+            nombre: 'Cliente #${p.clienteId}',
+            telefonoPrincipal: '',
+            createdAt: 0,
+            updatedAt: 0,
+          ),
+        );
+
+        final bool tieneMora = saldo.saldoInteres.isPositive;
+
+        return InkWell(
+          onTap: () async {
+            await Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => DetallePrestamoScreen(prestamoId: p.id!),
+              ),
+            );
+            _cargarDatos();
+          },
+          borderRadius: BorderRadius.circular(16),
+          child: Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: tieneMora
+                    ? AppColors.mora.withValues(alpha: 0.35)
+                    : AppColors.border,
+                width: tieneMora ? 1.5 : 1,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.02),
+                  blurRadius: 6,
+                  offset: const Offset(0, 2),
+                ),
+              ],
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Fila superior: Avatar, Nombre/Tasa y Badge MORA fijo a la derecha
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    CircleAvatar(
+                      radius: 20,
+                      backgroundColor: tieneMora ? AppColors.moraLight : AppColors.accentLight,
+                      child: Icon(
+                        tieneMora ? Icons.warning_amber_rounded : Icons.monetization_on_outlined,
+                        color: tieneMora ? AppColors.mora : AppColors.primary,
+                        size: 20,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            cliente.nombreVisual,
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Tasa: ${p.tasa.porcentaje.toStringAsFixed(0)}% ${p.tasa.periodo.etiqueta.toLowerCase()} · ${p.modalidad.etiqueta}',
+                            style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (tieneMora)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: AppColors.mora,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: const Text(
+                          'MORA',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                            letterSpacing: 0.5,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                const Divider(height: 1, color: AppColors.border),
+                const SizedBox(height: 10),
+                // Fila inferior: Desglose en líneas separadas a la izquierda, Total y botón a la derecha
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Text(
+                                'Capital: ',
+                                style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                              ),
+                              Text(
+                                _ocultarSaldos ? '••••••' : saldo.saldoCapital.formatBs(),
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.textPrimary,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 3),
+                          Row(
+                            children: [
+                              Text(
+                                'Interés: ',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: tieneMora ? AppColors.mora : AppColors.textSecondary,
+                                ),
+                              ),
+                              Text(
+                                _ocultarSaldos ? '••••••' : saldo.saldoInteres.formatBs(),
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                  color: tieneMora ? AppColors.mora : AppColors.primaryDark,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          _ocultarSaldos ? '••••••••' : saldo.totalDeuda.formatBs(),
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16,
+                            color: tieneMora ? AppColors.mora : AppColors.primaryDark,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'Ver detalle',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: AppColors.primary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            Icon(Icons.chevron_right, size: 14, color: AppColors.primary),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  /// Tarjetas esqueleto (Skeleton Loading) con efecto pulsante suave para el arranque en frío
+  Widget _buildSkeletonPrioritarios() {
+    return AnimatedBuilder(
+      animation: _shimmerAnimation,
+      builder: (context, child) {
+        return Opacity(
+          opacity: _shimmerAnimation.value,
+          child: Column(
+            children: List.generate(2, (index) => _buildSkeletonCard()),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildSkeletonCard() {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: const BoxDecoration(
+                  color: AppColors.surfaceSubtle,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      width: 130,
+                      height: 14,
+                      decoration: BoxDecoration(
+                        color: AppColors.surfaceSubtle,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Container(
+                      width: 85,
+                      height: 10,
+                      decoration: BoxDecoration(
+                        color: AppColors.surfaceSubtle,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                width: 44,
+                height: 20,
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceSubtle,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          const Divider(height: 1, color: AppColors.border),
+          const SizedBox(height: 10),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 110,
+                    height: 11,
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceSubtle,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Container(
+                    width: 90,
+                    height: 11,
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceSubtle,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                  ),
+                ],
+              ),
+              Container(
+                width: 80,
+                height: 18,
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceSubtle,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

@@ -82,6 +82,47 @@ class AppDatabase {
             );
           ''');
         } catch (_) {}
+        try {
+          await db.execute('''
+            CREATE TABLE IF NOT EXISTS tramos_interes (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              movimiento_id INTEGER NOT NULL,
+              tipo TEXT NOT NULL,
+              descripcion TEXT,
+              capital_base_cents INTEGER NOT NULL,
+              capital_previo_cents INTEGER,
+              monto_capitalizado_cents INTEGER,
+              tasa_porcentaje REAL NOT NULL,
+              dias_activos INTEGER NOT NULL,
+              dias_totales INTEGER NOT NULL,
+              interes_generado_cents INTEGER NOT NULL,
+              fecha_desembolso INTEGER,
+              movimiento_origen_id INTEGER,
+              FOREIGN KEY (movimiento_id) REFERENCES movimientos(id) ON DELETE CASCADE,
+              FOREIGN KEY (movimiento_origen_id) REFERENCES movimientos(id) ON DELETE SET NULL
+            );
+          ''');
+          await db.execute('CREATE INDEX IF NOT EXISTS idx_tramos_movimiento ON tramos_interes(movimiento_id);');
+        } catch (_) {}
+        try {
+          await db.execute('ALTER TABLE garantes ADD COLUMN prestamo_id INTEGER;');
+          await db.execute('CREATE INDEX IF NOT EXISTS idx_garantes_prestamo ON garantes(prestamo_id);');
+        } catch (_) {}
+        try {
+          await db.execute('ALTER TABLE garantias_prendarias ADD COLUMN tipo TEXT NOT NULL DEFAULT "otro";');
+        } catch (_) {}
+        try {
+          await db.execute('ALTER TABLE garantias_prendarias ADD COLUMN valor_estimado_cents INTEGER;');
+        } catch (_) {}
+        try {
+          await db.execute('ALTER TABLE garantias_prendarias ADD COLUMN fecha_recepcion INTEGER;');
+        } catch (_) {}
+        try {
+          await db.execute('ALTER TABLE garantias_prendarias ADD COLUMN fecha_devolucion INTEGER;');
+        } catch (_) {}
+        try {
+          await db.execute('ALTER TABLE garantias_prendarias ADD COLUMN notas TEXT;');
+        } catch (_) {}
       },
     );
   }
@@ -134,14 +175,17 @@ class AppDatabase {
     batch.execute('''
       CREATE TABLE garantes (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
+        prestamo_id INTEGER,
         deudor_id INTEGER NOT NULL,
         garante_cliente_id INTEGER NOT NULL,
         relacion TEXT,
         created_at INTEGER NOT NULL,
+        FOREIGN KEY (prestamo_id) REFERENCES prestamos(id) ON DELETE CASCADE,
         FOREIGN KEY (deudor_id) REFERENCES clientes(id) ON DELETE CASCADE,
         FOREIGN KEY (garante_cliente_id) REFERENCES clientes(id) ON DELETE RESTRICT
       );
     ''');
+    batch.execute('CREATE INDEX idx_garantes_prestamo ON garantes(prestamo_id);');
 
     // 4. Tabla Préstamos
     batch.execute('''
@@ -166,13 +210,18 @@ class AppDatabase {
     batch.execute('CREATE INDEX idx_prestamos_cliente ON prestamos(cliente_id);');
     batch.execute('CREATE INDEX idx_prestamos_estado ON prestamos(estado);');
 
-    // 5. Tabla Garantías Prendarias
+    // 5. Tabla Garantías Prendarias / Físicas
     batch.execute('''
       CREATE TABLE garantias_prendarias (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         prestamo_id INTEGER NOT NULL,
+        tipo TEXT NOT NULL DEFAULT 'otro',
         descripcion TEXT NOT NULL,
-        estado TEXT NOT NULL DEFAULT 'pendiente',
+        valor_estimado_cents INTEGER,
+        estado TEXT NOT NULL DEFAULT 'en_custodia',
+        fecha_recepcion INTEGER NOT NULL,
+        fecha_devolucion INTEGER,
+        notas TEXT,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
         FOREIGN KEY (prestamo_id) REFERENCES prestamos(id) ON DELETE CASCADE
@@ -200,6 +249,30 @@ class AppDatabase {
     ''');
     batch.execute(
       'CREATE INDEX idx_movimientos_prestamo ON movimientos(prestamo_id, fecha);',
+    );
+
+    // 6.1 Tabla Tramos de Interés (Desglose relacional de liquidación por ciclo)
+    batch.execute('''
+      CREATE TABLE tramos_interes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        movimiento_id INTEGER NOT NULL,
+        tipo TEXT NOT NULL,
+        descripcion TEXT,
+        capital_base_cents INTEGER NOT NULL,
+        capital_previo_cents INTEGER,
+        monto_capitalizado_cents INTEGER,
+        tasa_porcentaje REAL NOT NULL,
+        dias_activos INTEGER NOT NULL,
+        dias_totales INTEGER NOT NULL,
+        interes_generado_cents INTEGER NOT NULL,
+        fecha_desembolso INTEGER,
+        movimiento_origen_id INTEGER,
+        FOREIGN KEY (movimiento_id) REFERENCES movimientos(id) ON DELETE CASCADE,
+        FOREIGN KEY (movimiento_origen_id) REFERENCES movimientos(id) ON DELETE SET NULL
+      );
+    ''');
+    batch.execute(
+      'CREATE INDEX idx_tramos_movimiento ON tramos_interes(movimiento_id);',
     );
 
     // 7. Tabla Fichas de Cobro (Intenciones de Cobro / Solicitudes QR)

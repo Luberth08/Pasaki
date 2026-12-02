@@ -95,6 +95,25 @@ void main() {
               FOREIGN KEY (prestamo_id) REFERENCES prestamos(id) ON DELETE CASCADE
             );
           ''');
+          await database.execute('''
+            CREATE TABLE IF NOT EXISTS tramos_interes (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              movimiento_id INTEGER NOT NULL,
+              tipo TEXT NOT NULL,
+              descripcion TEXT,
+              capital_base_cents INTEGER NOT NULL,
+              capital_previo_cents INTEGER,
+              monto_capitalizado_cents INTEGER,
+              tasa_porcentaje REAL NOT NULL,
+              dias_activos INTEGER NOT NULL,
+              dias_totales INTEGER NOT NULL,
+              interes_generado_cents INTEGER NOT NULL,
+              fecha_desembolso INTEGER,
+              movimiento_origen_id INTEGER,
+              FOREIGN KEY (movimiento_id) REFERENCES movimientos(id) ON DELETE CASCADE,
+              FOREIGN KEY (movimiento_origen_id) REFERENCES movimientos(id) ON DELETE SET NULL
+            );
+          ''');
         },
       ),
     );

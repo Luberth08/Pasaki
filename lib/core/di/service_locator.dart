@@ -6,20 +6,32 @@ import '../../application/use_cases/clientes/registrar_cliente_use_case.dart';
 import '../../application/use_cases/cobro/anular_ficha_cobro_use_case.dart';
 import '../../application/use_cases/cobro/confirmar_ficha_cobro_use_case.dart';
 import '../../application/use_cases/cobro/generar_ficha_cobro_use_case.dart';
+import '../../application/use_cases/garantes/asociar_garante_use_case.dart';
+import '../../application/use_cases/garantes/desvincular_garante_use_case.dart';
+import '../../application/use_cases/garantias/gestionar_garantia_fisica_use_case.dart';
+import '../../application/use_cases/garantias/registrar_garantia_fisica_use_case.dart';
 import '../../application/use_cases/pagos/registrar_pago_use_case.dart';
+import '../../application/use_cases/prestamos/ajustar_balance_use_case.dart';
+import '../../application/use_cases/prestamos/anular_desembolso_adicional_use_case.dart';
+import '../../application/use_cases/prestamos/cortar_interes_a_hoy_use_case.dart';
 import '../../application/use_cases/prestamos/crear_prestamo_use_case.dart';
 import '../../application/use_cases/prestamos/desembolsar_adicional_use_case.dart';
 import '../../application/use_cases/prestamos/devengar_intereses_use_case.dart';
+import '../../application/use_cases/prestamos/renegociar_prestamo_use_case.dart';
 import '../../application/use_cases/prestamos/verificar_y_devengar_automatico_use_case.dart';
 import '../../data/datasources/app_database.dart';
 import '../../data/repositories/sqlite_cliente_repository.dart';
 import '../../data/repositories/sqlite_configuracion_repository.dart';
 import '../../data/repositories/sqlite_ficha_cobro_repository.dart';
+import '../../data/repositories/sqlite_garante_repository.dart';
+import '../../data/repositories/sqlite_garantia_fisica_repository.dart';
 import '../../data/repositories/sqlite_perfil_repository.dart';
 import '../../data/repositories/sqlite_prestamo_repository.dart';
 import '../../domain/repositories/cliente_repository.dart';
 import '../../domain/repositories/configuracion_repository.dart';
 import '../../domain/repositories/ficha_cobro_repository.dart';
+import '../../domain/repositories/garante_repository.dart';
+import '../../domain/repositories/garantia_fisica_repository.dart';
 import '../../domain/repositories/perfil_repository.dart';
 import '../../domain/repositories/prestamo_repository.dart';
 
@@ -31,6 +43,8 @@ class ServiceLocator {
   static late final IClienteRepository clienteRepo;
   static late final IPrestamoRepository prestamoRepo;
   static late final IFichaCobroRepository fichaCobroRepo;
+  static late final IGaranteRepository garanteRepo;
+  static late final IGarantiaFisicaRepository garantiaFisicaRepo;
   static late final PerfilRepository perfilRepo;
   static late final IConfiguracionRepository configuracionRepo;
 
@@ -47,6 +61,14 @@ class ServiceLocator {
   static late final GenerarFichaCobroUseCase generarFichaCobro;
   static late final ConfirmarFichaCobroUseCase confirmarFichaCobro;
   static late final AnularFichaCobroUseCase anularFichaCobro;
+  static late final AnularDesembolsoAdicionalUseCase anularDesembolsoAdicional;
+  static late final CortarInteresAHoyUseCase cortarInteresAHoy;
+  static late final RenegociarPrestamoUseCase renegociarPrestamo;
+  static late final AjustarBalanceUseCase ajustarBalance;
+  static late final AsociarGaranteUseCase asociarGarante;
+  static late final DesvincularGaranteUseCase desvincularGarante;
+  static late final RegistrarGarantiaFisicaUseCase registrarGarantiaFisica;
+  static late final GestionarGarantiaFisicaUseCase gestionarGarantiaFisica;
 
   /// Inicializa la base de datos y todas las capas de aplicación.
   static Future<void> initialize() async {
@@ -55,6 +77,8 @@ class ServiceLocator {
     clienteRepo = SqliteClienteRepository(db);
     prestamoRepo = SqlitePrestamoRepository(db);
     fichaCobroRepo = SqliteFichaCobroRepository(db);
+    garanteRepo = SqliteGaranteRepository(db);
+    garantiaFisicaRepo = SqliteGarantiaFisicaRepository(db);
     perfilRepo = SqlitePerfilRepository(db);
     configuracionRepo = SqliteConfiguracionRepository(db);
 
@@ -63,13 +87,9 @@ class ServiceLocator {
     eliminarCliente = EliminarClienteUseCase(
       clienteRepository: clienteRepo,
       prestamoRepository: prestamoRepo,
+      garanteRepository: garanteRepo,
     );
     buscarClientes = BuscarClientesUseCase(clienteRepo);
-    crearPrestamo = CrearPrestamoUseCase(
-      prestamoRepository: prestamoRepo,
-      clienteRepository: clienteRepo,
-    );
-    desembolsarAdicional = DesembolsarAdicionalUseCase(prestamoRepo);
     devengarIntereses = DevengarInteresesUseCase(
       prestamoRepository: prestamoRepo,
     );
@@ -77,6 +97,14 @@ class ServiceLocator {
       prestamoRepository: prestamoRepo,
       devengarInteresesUseCase: devengarIntereses,
     );
+    crearPrestamo = CrearPrestamoUseCase(
+      prestamoRepository: prestamoRepo,
+      clienteRepository: clienteRepo,
+      garanteRepository: garanteRepo,
+      garantiaFisicaRepository: garantiaFisicaRepo,
+      verificarYDevengarAutomaticoUseCase: verificarYDevengarAutomatico,
+    );
+    desembolsarAdicional = DesembolsarAdicionalUseCase(prestamoRepo);
     registrarPago = RegistrarPagoUseCase(
       prestamoRepository: prestamoRepo,
     );
@@ -90,5 +118,29 @@ class ServiceLocator {
       registrarPagoUseCase: registrarPago,
     );
     anularFichaCobro = AnularFichaCobroUseCase(fichaCobroRepo);
+    anularDesembolsoAdicional = AnularDesembolsoAdicionalUseCase(prestamoRepo);
+    cortarInteresAHoy = CortarInteresAHoyUseCase(
+      prestamoRepository: prestamoRepo,
+      devengarInteresesUseCase: devengarIntereses,
+    );
+    renegociarPrestamo = RenegociarPrestamoUseCase(
+      prestamoRepository: prestamoRepo,
+    );
+    ajustarBalance = AjustarBalanceUseCase(prestamoRepo);
+    asociarGarante = AsociarGaranteUseCase(
+      garanteRepository: garanteRepo,
+      prestamoRepository: prestamoRepo,
+      clienteRepository: clienteRepo,
+    );
+    desvincularGarante = DesvincularGaranteUseCase(
+      garanteRepository: garanteRepo,
+    );
+    registrarGarantiaFisica = RegistrarGarantiaFisicaUseCase(
+      garantiaRepo: garantiaFisicaRepo,
+      prestamoRepo: prestamoRepo,
+    );
+    gestionarGarantiaFisica = GestionarGarantiaFisicaUseCase(
+      garantiaRepo: garantiaFisicaRepo,
+    );
   }
 }

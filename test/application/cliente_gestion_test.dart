@@ -4,7 +4,9 @@ import 'package:pasaki/application/use_cases/clientes/eliminar_cliente_use_case.
 import 'package:pasaki/application/use_cases/clientes/registrar_cliente_use_case.dart';
 import 'package:pasaki/application/use_cases/prestamos/crear_prestamo_use_case.dart';
 import 'package:pasaki/core/domain/money.dart';
+import 'package:pasaki/core/services/comunicacion_service.dart';
 import 'package:pasaki/data/repositories/sqlite_cliente_repository.dart';
+import 'package:pasaki/data/repositories/sqlite_garante_repository.dart';
 import 'package:pasaki/data/repositories/sqlite_prestamo_repository.dart';
 import 'package:pasaki/domain/models/contacto.dart';
 import 'package:pasaki/domain/models/periodo_tasa.dart';
@@ -96,22 +98,57 @@ void main() {
               FOREIGN KEY (prestamo_id) REFERENCES prestamos(id) ON DELETE CASCADE
             );
           ''');
+          await database.execute('''
+            CREATE TABLE IF NOT EXISTS tramos_interes (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              movimiento_id INTEGER NOT NULL,
+              tipo TEXT NOT NULL,
+              descripcion TEXT,
+              capital_base_cents INTEGER NOT NULL,
+              capital_previo_cents INTEGER,
+              monto_capitalizado_cents INTEGER,
+              tasa_porcentaje REAL NOT NULL,
+              dias_activos INTEGER NOT NULL,
+              dias_totales INTEGER NOT NULL,
+              interes_generado_cents INTEGER NOT NULL,
+              fecha_desembolso INTEGER,
+              movimiento_origen_id INTEGER,
+              FOREIGN KEY (movimiento_id) REFERENCES movimientos(id) ON DELETE CASCADE,
+              FOREIGN KEY (movimiento_origen_id) REFERENCES movimientos(id) ON DELETE SET NULL
+            );
+          ''');
+          await database.execute('''
+            CREATE TABLE IF NOT EXISTS garantes (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              prestamo_id INTEGER NOT NULL,
+              deudor_id INTEGER NOT NULL,
+              garante_cliente_id INTEGER NOT NULL,
+              relacion TEXT,
+              created_at INTEGER NOT NULL,
+              FOREIGN KEY (prestamo_id) REFERENCES prestamos(id) ON DELETE CASCADE,
+              FOREIGN KEY (deudor_id) REFERENCES clientes(id) ON DELETE CASCADE,
+              FOREIGN KEY (garante_cliente_id) REFERENCES clientes(id) ON DELETE RESTRICT
+            );
+          ''');
         },
       ),
     );
 
     clienteRepo = SqliteClienteRepository(db);
     prestamoRepo = SqlitePrestamoRepository(db);
+    final garanteRepo = SqliteGaranteRepository(db);
 
     registrarCliente = RegistrarClienteUseCase(clienteRepo);
     actualizarCliente = ActualizarClienteUseCase(clienteRepo);
     eliminarCliente = EliminarClienteUseCase(
       clienteRepository: clienteRepo,
       prestamoRepository: prestamoRepo,
+      garanteRepository: garanteRepo,
     );
     crearPrestamo = CrearPrestamoUseCase(
       prestamoRepository: prestamoRepo,
       clienteRepository: clienteRepo,
+      garanteRepository: garanteRepo,
     );
   });
 
@@ -180,6 +217,41 @@ void main() {
       expect(enDb.esListaNegra, isTrue);
       expect(enDb.contactos.length, 2);
       expect(enDb.contactos.map((c) => c.telefono).toList(), containsAll(['76655443', '71122334']));
+    });
+
+    test('Actualizar cliente vaciando campos opcionales persiste null en la base de datos', () async {
+      final cliente = await registrarCliente.execute(
+        nombre: 'Mario',
+        apellido: 'Bros',
+        alias: 'Fontanero',
+        ci: '998877 SC',
+        telefonoPrincipal: '71100223',
+        direccion: 'Reino Champinon',
+      );
+
+      // Limpiar campos opcionales (pasando cadenas vacías)
+      final actualizado = await actualizarCliente.execute(
+        id: cliente.id!,
+        nombre: 'Mario',
+        apellido: '',
+        alias: '',
+        ci: '',
+        telefonoPrincipal: '71100223',
+        direccion: '',
+      );
+
+      expect(actualizado.apellido, isNull);
+      expect(actualizado.alias, isNull);
+      expect(actualizado.ci, isNull);
+      expect(actualizado.direccion, isNull);
+
+      final enDb = await clienteRepo.obtenerPorId(cliente.id!);
+      expect(enDb, isNotNull);
+      expect(enDb!.apellido, isNull);
+      expect(enDb.alias, isNull);
+      expect(enDb.ci, isNull);
+      expect(enDb.direccion, isNull);
+      expect(enDb.nombreVisual, 'Mario');
     });
 
     test('Validaciones de obligatoriedad y límites de longitud en campos', () async {
@@ -312,6 +384,48 @@ void main() {
 
       // El cliente sigue existiendo
       expect(await clienteRepo.obtenerPorId(cliente.id!), isNotNull);
+    });
+
+    test('Eliminar cliente que es garante de un préstamo de terceros está estrictamente prohibido y lanza StateError', () async {
+      // 1. Registrar deudor y garante
+      final deudor = await registrarCliente.execute(
+        nombre: 'Mario',
+        telefonoPrincipal: '71112233',
+      );
+      final garante = await registrarCliente.execute(
+        nombre: 'Patricia',
+        telefonoPrincipal: '72223344',
+      );
+
+      // 2. Crear préstamo donde Patricia es garante
+      await crearPrestamo.execute(
+        clienteId: deudor.id!,
+        capitalInicial: Money.fromBs(2000),
+        garanteClienteId: garante.id!,
+        relacionGarante: 'Hermana',
+      );
+
+      // 3. Intentar eliminar a Patricia debe fallar con StateError controlado
+      expect(
+        () => eliminarCliente.execute(garante.id!),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('figura como garante en préstamos registrados'),
+          ),
+        ),
+      );
+
+      // 4. Patricia permanece intacta en la base de datos
+      expect(await clienteRepo.obtenerPorId(garante.id!), isNotNull);
+    });
+
+    test('ComunicacionService normaliza correctamente números de teléfono para Bolivia y WhatsApp', () {
+      expect(ComunicacionService.normalizarTelefono('77123456'), equals('59177123456'));
+      expect(ComunicacionService.normalizarTelefono('+591 77123456'), equals('59177123456'));
+      expect(ComunicacionService.normalizarTelefono('591-77123456'), equals('59177123456'));
+      expect(ComunicacionService.normalizarTelefono('+1 (555) 123-4567'), equals('15551234567'));
     });
   });
 }

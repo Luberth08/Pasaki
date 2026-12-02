@@ -5,11 +5,17 @@ import '../../../core/di/service_locator.dart';
 import '../../../core/domain/money.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../domain/models/cliente.dart';
+import '../../../application/use_cases/prestamos/crear_prestamo_use_case.dart';
+import '../../../core/services/pdf_documentos_service.dart';
+import '../../../domain/models/garante.dart';
+import '../../../domain/models/garantia_fisica.dart';
 import '../../../domain/models/periodo_tasa.dart';
 import '../../../domain/models/tasa_interes.dart';
 import '../../../domain/models/tipo_modalidad_interes.dart';
 import '../../../domain/services/calculador_fechas_corte.dart';
+import '../../widgets/app_toast.dart';
 import '../clientes/registro_cliente_screen.dart';
+import 'detalle_prestamo_screen.dart';
 
 class CrearPrestamoScreen extends StatefulWidget {
   final Cliente? clientePreseleccionado;
@@ -28,6 +34,13 @@ class _CrearPrestamoScreenState extends State<CrearPrestamoScreen> {
 
   final _capitalCtrl = TextEditingController(text: '1000');
   final _tasaCtrl = TextEditingController(text: '20'); // 20% default (RF-08)
+  final _notaCtrl = TextEditingController();
+  final _relacionGaranteCtrl = TextEditingController();
+
+  Cliente? _garanteSeleccionado;
+  final List<GarantiaFisicaInicialInput> _prendasIniciales = [];
+
+  late DateTime _fechaDesembolsoSeleccionada;
 
   PeriodoTasa _periodoTasa = PeriodoTasa.mensual;
   TipoModalidadInteres _modalidad = TipoModalidadInteres.simple;
@@ -36,17 +49,62 @@ class _CrearPrestamoScreenState extends State<CrearPrestamoScreen> {
   int _diaSemanaDeseado = DateTime.now().weekday;
   int _diaMesDeseado = DateTime.now().day;
   int _mesAnualDeseado = DateTime.now().month;
+  int _mesEntregaDeseado = DateTime.now().month;
+  int _anioEntregaDeseado = DateTime.now().year;
 
   bool _cargando = false;
   bool _calculandoResumen = false;
   Timer? _debounceResumenTimer;
+  bool _mostrarOpcionesAvanzadas = false;
+  final ScrollController _scrollCtrl = ScrollController();
+  final GlobalKey _avanzadasKey = GlobalKey();
 
   @override
   void initState() {
     super.initState();
+    _fechaDesembolsoSeleccionada = DateTime.now();
+    _mesEntregaDeseado = _fechaDesembolsoSeleccionada.month;
+    _anioEntregaDeseado = _fechaDesembolsoSeleccionada.year;
     _clienteSeleccionado = widget.clientePreseleccionado;
+    _capitalCtrl.addListener(_onValoresModificados);
+    _tasaCtrl.addListener(_onValoresModificados);
     _cargarClientes();
     _cargarTasaPredeterminada();
+  }
+
+  void _onValoresModificados() {
+    setState(() {});
+    _onValoresCambiados();
+  }
+
+  bool get _formularioValido {
+    if (_clienteSeleccionado == null) return false;
+    final cap = double.tryParse(_capitalCtrl.text) ?? 0.0;
+    if (cap <= 0 || cap > 10000000) return false;
+    final tasa = double.tryParse(_tasaCtrl.text);
+    if (tasa == null || tasa < 0 || tasa > 500) return false;
+    return true;
+  }
+
+  String get _mensajeBotonFlotante {
+    if (_clienteSeleccionado == null) {
+      return 'Seleccioná un cliente';
+    }
+    final cap = double.tryParse(_capitalCtrl.text) ?? 0.0;
+    if (cap <= 0) {
+      return 'Ingresá el capital';
+    }
+    if (cap > 10000000) {
+      return 'Capital excede el máximo';
+    }
+    final tasa = double.tryParse(_tasaCtrl.text);
+    if (tasa == null || tasa < 0) {
+      return 'Ingresá la tasa de interés';
+    }
+    if (tasa > 500) {
+      return 'Tasa excede el 500%';
+    }
+    return 'Confirmar y Desembolsar';
   }
 
   Future<void> _cargarTasaPredeterminada() async {
@@ -120,11 +178,43 @@ class _CrearPrestamoScreenState extends State<CrearPrestamoScreen> {
     }
   }
 
+  Future<void> _abrirSelectorGarante() async {
+    final opcionesGarantes = _clientesDisponibles
+        .where((c) => _clienteSeleccionado == null || c.id != _clienteSeleccionado!.id)
+        .toList();
+
+    final resultado = await showModalBottomSheet<_ResultadoSelectorGarante>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => _ModalSelectorGarante(
+        clientes: opcionesGarantes,
+        garanteActual: _garanteSeleccionado,
+      ),
+    );
+
+    if (resultado != null && mounted) {
+      setState(() {
+        if (resultado.esSinGarante) {
+          _garanteSeleccionado = null;
+          _relacionGaranteCtrl.clear();
+        } else if (resultado.cliente != null) {
+          _garanteSeleccionado = resultado.cliente;
+        }
+      });
+    }
+  }
+
   @override
   void dispose() {
     _debounceResumenTimer?.cancel();
+    _capitalCtrl.removeListener(_onValoresModificados);
+    _tasaCtrl.removeListener(_onValoresModificados);
     _capitalCtrl.dispose();
     _tasaCtrl.dispose();
+    _notaCtrl.dispose();
+    _relacionGaranteCtrl.dispose();
+    _scrollCtrl.dispose();
     super.dispose();
   }
 
@@ -170,9 +260,37 @@ class _CrearPrestamoScreenState extends State<CrearPrestamoScreen> {
 
   Money get _interesProyectado => _capitalActual.applyPercentage(_tasaActual);
 
-  DateTime get _fechaDesembolso {
+  DateTime get _fechaDesembolso => _fechaDesembolsoSeleccionada;
+
+  int get _cortesVencidosCount {
     final now = DateTime.now();
-    return DateTime(now.year, now.month, now.day);
+    final today = DateTime(now.year, now.month, now.day);
+    final primerCorteDia = DateTime(_primerCorte.year, _primerCorte.month, _primerCorte.day);
+    if (primerCorteDia.isAfter(today)) return 0;
+
+    int count = 0;
+    DateTime cursor = primerCorteDia;
+    while (!cursor.isAfter(today)) {
+      count++;
+      final diaRef = (_periodoTasa == PeriodoTasa.mensual) ? _diaMesDeseado : _primerCorte.day;
+      cursor = CalculadorFechasCorte.calcularSiguienteCorte(
+        cortePrevio: cursor,
+        periodo: _periodoTasa,
+        diaMesReferencia: diaRef,
+      );
+    }
+    return count;
+  }
+
+  Money get _interesRetroactivoEstimado {
+    final count = _cortesVencidosCount;
+    if (count == 0) return Money.zero;
+    if (_aplicaProrrateoPrimerCorte) {
+      final intPrimerCorte = _interesPrimerCorte.cents;
+      final intResto = (count - 1) * _interesProyectado.cents;
+      return Money.fromCents(intPrimerCorte + intResto);
+    }
+    return Money.fromCents(_interesProyectado.cents * count);
   }
 
   DateTime get _primerCorte {
@@ -226,41 +344,85 @@ class _CrearPrestamoScreenState extends State<CrearPrestamoScreen> {
   Future<void> _guardarPrestamo() async {
     if (!_formKey.currentState!.validate()) return;
     if (_clienteSeleccionado == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Seleccioná un cliente para el préstamo.')),
+      AppToast.mostrarError(
+        context: context,
+        titulo: 'Cliente Requerido',
+        mensaje: 'Seleccioná un cliente para el préstamo.',
       );
       return;
     }
 
     setState(() => _cargando = true);
     try {
+      final now = DateTime.now();
+      final hoy = DateTime(now.year, now.month, now.day);
+      final esHoy = _fechaDesembolsoSeleccionada.year == hoy.year &&
+          _fechaDesembolsoSeleccionada.month == hoy.month &&
+          _fechaDesembolsoSeleccionada.day == hoy.day;
+
+      final fechaInicioFinal = esHoy
+          ? now.millisecondsSinceEpoch
+          : DateTime(
+              _fechaDesembolsoSeleccionada.year,
+              _fechaDesembolsoSeleccionada.month,
+              _fechaDesembolsoSeleccionada.day,
+              now.hour,
+              now.minute,
+              now.second,
+            ).millisecondsSinceEpoch;
+
       final prestamoCreado = await ServiceLocator.crearPrestamo.execute(
         clienteId: _clienteSeleccionado!.id!,
         capitalInicial: _capitalActual,
         tasa: TasaInteres(porcentaje: _tasaActual, periodo: _periodoTasa),
         modalidad: _modalidad,
         prorratearInteres: _prorratearInteres,
+        fechaInicio: fechaInicioFinal,
         fechaPrimerCorte: _primerCorte.millisecondsSinceEpoch,
+        nota: _notaCtrl.text.trim().isNotEmpty ? _notaCtrl.text.trim() : null,
+        garanteClienteId: _garanteSeleccionado?.id,
+        relacionGarante: _relacionGaranteCtrl.text.trim().isNotEmpty ? _relacionGaranteCtrl.text.trim() : null,
+        garantiasFisicasIniciales: _prendasIniciales.isNotEmpty ? _prendasIniciales : null,
       );
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Préstamo de ${_capitalActual.formatBs()} desembolsado a ${_clienteSeleccionado!.nombreVisual}.',
-            ),
-            backgroundColor: AppColors.primary,
-          ),
-        );
         Navigator.pop(context, prestamoCreado);
+
+        await Future.delayed(const Duration(milliseconds: 180));
+
+        AppToast.mostrarExito(
+          titulo: 'Préstamo Otorgado',
+          mensaje: 'Se desembolsó ${_capitalActual.formatBs()} a ${_clienteSeleccionado!.nombreVisual}',
+          accionTexto: 'VER PRÉSTAMO',
+          onAccion: () {
+            AppToast.navigatorKey.currentState?.push(
+              MaterialPageRoute(
+                builder: (_) => DetallePrestamoScreen(prestamoId: prestamoCreado.id!),
+              ),
+            );
+          },
+        );
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error: ${e.toString().replaceAll("Exception: ", "").replaceAll("StateError: ", "").replaceAll("ArgumentError: ", "")}'),
-            backgroundColor: AppColors.mora,
-          ),
+        String errorMsg;
+        if (e is StateError) {
+          errorMsg = e.message;
+        } else if (e is ArgumentError) {
+          errorMsg = e.message?.toString() ?? e.toString();
+        } else {
+          errorMsg = e
+              .toString()
+              .replaceAll('Bad state: ', '')
+              .replaceAll('Exception: ', '')
+              .replaceAll('ArgumentError: ', '')
+              .replaceAll('StateError: ', '');
+        }
+
+        AppToast.mostrarError(
+          context: context,
+          titulo: 'No se pudo otorgar el préstamo',
+          mensaje: errorMsg,
         );
       }
     } finally {
@@ -273,698 +435,2229 @@ class _CrearPrestamoScreenState extends State<CrearPrestamoScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: AppColors.surfaceSubtle,
       appBar: AppBar(
         title: const Text('Nuevo Préstamo'),
+        centerTitle: true,
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
-        child: Form(
-          key: _formKey,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // Selector de Cliente
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      body: SafeArea(
+        child: SingleChildScrollView(
+          controller: _scrollCtrl,
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
+          child: Form(
+            key: _formKey,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // 1. TARJETA: CLIENTE DEUDOR
+                _buildCardClienteDeudor(),
+                const SizedBox(height: 16),
+
+                // 2. TARJETA: CONDICIONES DEL PRÉSTAMO
+                _buildCardCondicionesPrestamo(),
+                const SizedBox(height: 16),
+
+                // 3. TARJETA: RESUMEN DE LIQUIDACIÓN
+                _buildResumenLiquidacionEnVivo(),
+                const SizedBox(height: 16),
+
+                // 4. DIVISOR INTERACTIVO: OPCIONES AVANZADAS
+                _buildBotonColapsableAvanzadas(),
+
+                if (_mostrarOpcionesAvanzadas) ...[
+                  const SizedBox(height: 12),
+                  // 5. TARJETA: ENTREGA Y MODALIDAD
+                  KeyedSubtree(
+                    key: _avanzadasKey,
+                    child: _buildCardEntregaYModalidad(),
+                  ),
+                  const SizedBox(height: 16),
+                  // 6. TARJETA: RESPALDO Y GARANTÍAS
+                  _buildCardRespaldoYGarantias(),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+      floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
+      floatingActionButton: _buildBarraFlotanteDesembolso(),
+    );
+  }
+
+  /// Tarjeta 1: Selección y datos del cliente deudor
+  Widget _buildCardClienteDeudor() {
+    return _buildCardContenedor(
+      titulo: 'Cliente Deudor',
+      subtitulo: 'Titular del crédito a desembolsar',
+      icono: Icons.person_outline,
+      colorIcono: AppColors.primary,
+      colorFondoIcono: AppColors.primaryContainer,
+      trailing: widget.clientePreseleccionado == null
+          ? TextButton.icon(
+              onPressed: _crearNuevoCliente,
+              icon: const Icon(Icons.person_add_alt_1_outlined, size: 18),
+              label: const Text('Nuevo'),
+            )
+          : null,
+      children: [
+        if (widget.clientePreseleccionado != null)
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: AppColors.surfaceSubtle,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppColors.border),
+            ),
+            child: Row(
+              children: [
+                const CircleAvatar(
+                  radius: 20,
+                  backgroundColor: AppColors.primaryContainer,
+                  child: Icon(
+                    Icons.person_outline,
+                    color: AppColors.primary,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        widget.clientePreseleccionado!.nombreVisual,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 15,
+                          color: AppColors.primaryDark,
+                        ),
+                      ),
+                      if (widget.clientePreseleccionado!.alias != null &&
+                          widget.clientePreseleccionado!.alias!.isNotEmpty)
+                        Text(
+                          '"${widget.clientePreseleccionado!.alias}"',
+                          style: const TextStyle(
+                            color: AppColors.primary,
+                            fontWeight: FontWeight.w500,
+                            fontSize: 12,
+                          ),
+                        ),
+                      Text(
+                        'WhatsApp: ${widget.clientePreseleccionado!.telefonoPrincipal}',
+                        style: const TextStyle(
+                          color: AppColors.textSecondary,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Tooltip(
+                  message: 'Cliente fijado',
+                  child: Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: AppColors.primary.withValues(alpha: 0.1),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(Icons.lock_outline, size: 16, color: AppColors.primary),
+                  ),
+                ),
+              ],
+            ),
+          )
+        else if (_clientesDisponibles.isEmpty)
+          Container(
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              color: AppColors.surfaceSubtle,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppColors.border),
+            ),
+            child: Column(
+              children: [
+                const Icon(Icons.people_outline, size: 36, color: AppColors.textMuted),
+                const SizedBox(height: 8),
+                const Text(
+                  'Aún no tenés clientes registrados para otorgar un préstamo.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: AppColors.textSecondary, fontSize: 13),
+                ),
+                const SizedBox(height: 12),
+                ElevatedButton.icon(
+                  onPressed: _crearNuevoCliente,
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('Registrar Primer Cliente'),
+                ),
+              ],
+            ),
+          )
+        else
+          FormField<Cliente>(
+            initialValue: _clienteSeleccionado,
+            validator: (val) {
+              if (_clienteSeleccionado == null) {
+                return 'Seleccioná un cliente para el préstamo';
+              }
+              return null;
+            },
+            builder: (state) {
+              final c = _clienteSeleccionado;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'Cliente Deudor',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      color: AppColors.primaryDark,
+                  InkWell(
+                    onTap: _abrirSelectorCliente,
+                    borderRadius: BorderRadius.circular(14),
+                    child: Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: c != null
+                            ? AppColors.primaryContainer.withValues(alpha: 0.2)
+                            : AppColors.surfaceSubtle,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: state.hasError
+                              ? AppColors.mora
+                              : c != null
+                                  ? AppColors.primary.withValues(alpha: 0.4)
+                                  : AppColors.border,
+                          width: state.hasError || c != null ? 1.5 : 1.0,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          CircleAvatar(
+                            radius: 20,
+                            backgroundColor: c != null
+                                ? AppColors.primaryContainer
+                                : Colors.grey.shade100,
+                            child: Icon(
+                              Icons.person_outline,
+                              color: c != null ? AppColors.primary : Colors.grey,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: c != null
+                                ? Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        c.nombreVisual,
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 15,
+                                          color: AppColors.primaryDark,
+                                        ),
+                                      ),
+                                      Text(
+                                        'WhatsApp: ${c.telefonoPrincipal}',
+                                        style: const TextStyle(
+                                          color: AppColors.textSecondary,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ],
+                                  )
+                                : const Text(
+                                    'Toca para seleccionar cliente...',
+                                    style: TextStyle(
+                                      color: AppColors.textMuted,
+                                      fontSize: 14,
+                                    ),
+                                  ),
+                          ),
+                          const Icon(Icons.arrow_drop_down, color: AppColors.primary),
+                        ],
+                      ),
                     ),
                   ),
-                  if (widget.clientePreseleccionado == null)
-                    TextButton.icon(
-                      onPressed: _crearNuevoCliente,
-                      icon: const Icon(Icons.person_add_alt_1_outlined, size: 18),
-                      label: const Text('Nuevo'),
+                  if (state.hasError)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 12, top: 6),
+                      child: Text(
+                        state.errorText!,
+                        style: const TextStyle(color: AppColors.mora, fontSize: 12),
+                      ),
                     ),
                 ],
-              ),
-              const SizedBox(height: 8),
-              if (widget.clientePreseleccionado != null)
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: AppColors.divider),
-                  ),
-                  child: Row(
-                    children: [
-                      CircleAvatar(
-                        radius: 20,
-                        backgroundColor: AppColors.primary.withOpacity(0.1),
-                        child: const Icon(
-                          Icons.person_outline,
-                          color: AppColors.primary,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              widget.clientePreseleccionado!.nombreVisual,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.bold,
-                                fontSize: 15,
-                              ),
-                            ),
-                            if (widget.clientePreseleccionado!.alias != null &&
-                                widget.clientePreseleccionado!.alias!.isNotEmpty)
-                              Text(
-                                '"${widget.clientePreseleccionado!.alias}"',
-                                style: const TextStyle(
-                                  color: AppColors.primary,
-                                  fontWeight: FontWeight.w500,
-                                  fontSize: 12,
-                                ),
-                              ),
-                            Text(
-                              'WhatsApp: ${widget.clientePreseleccionado!.telefonoPrincipal}',
-                              style: const TextStyle(
-                                color: AppColors.textSecondary,
-                                fontSize: 12,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: AppColors.primary.withOpacity(0.08),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.lock_outline, size: 14, color: AppColors.primary),
-                            SizedBox(width: 4),
-                            Text(
-                              'Fijado',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.bold,
-                                color: AppColors.primary,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                )
-              else if (_clientesDisponibles.isEmpty)
-                Container(
-                  padding: const EdgeInsets.all(20),
-                  decoration: BoxDecoration(
-                    color: AppColors.surfaceElevated.withOpacity(0.5),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: AppColors.divider),
-                  ),
-                  child: Column(
-                    children: [
-                      const Icon(Icons.people_outline, size: 40, color: AppColors.textMuted),
-                      const SizedBox(height: 8),
-                      const Text(
-                        'Aún no tenés clientes registrados para otorgar un préstamo.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: AppColors.textSecondary, fontSize: 13),
-                      ),
-                      const SizedBox(height: 12),
-                      ElevatedButton.icon(
-                        onPressed: _crearNuevoCliente,
-                        icon: const Icon(Icons.add, size: 18),
-                        label: const Text('Registrar Primer Cliente'),
-                        style: ElevatedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                        ),
-                      ),
-                    ],
-                  ),
-                )
-              else
-                FormField<Cliente>(
-                  initialValue: _clienteSeleccionado,
-                  validator: (val) {
-                    if (_clienteSeleccionado == null) {
-                      return 'Seleccioná un cliente para el préstamo';
-                    }
-                    return null;
-                  },
-                  builder: (state) {
-                    final c = _clienteSeleccionado;
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        InkWell(
-                          onTap: _abrirSelectorCliente,
-                          borderRadius: BorderRadius.circular(14),
-                          child: Container(
-                            padding: const EdgeInsets.all(14),
-                            decoration: BoxDecoration(
-                              color: Colors.white,
-                              borderRadius: BorderRadius.circular(14),
-                              border: Border.all(
-                                color: state.hasError ? AppColors.mora : AppColors.divider,
-                                width: state.hasError ? 1.5 : 1.0,
-                              ),
-                            ),
-                            child: Row(
-                              children: [
-                                CircleAvatar(
-                                  radius: 20,
-                                  backgroundColor: c != null
-                                      ? AppColors.primary.withOpacity(0.1)
-                                      : Colors.grey.shade100,
-                                  child: Icon(
-                                    Icons.person_outline,
-                                    color: c != null ? AppColors.primary : Colors.grey,
-                                  ),
-                                ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: c != null
-                                      ? Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              c.nombreVisual,
-                                              style: const TextStyle(
-                                                fontWeight: FontWeight.bold,
-                                                fontSize: 15,
-                                              ),
-                                            ),
-                                            Text(
-                                              'WhatsApp: ${c.telefonoPrincipal}',
-                                              style: const TextStyle(
-                                                color: AppColors.textSecondary,
-                                                fontSize: 12,
-                                              ),
-                                            ),
-                                          ],
-                                        )
-                                      : const Text(
-                                          'Toca para seleccionar cliente...',
-                                          style: TextStyle(
-                                            color: AppColors.textMuted,
-                                            fontSize: 14,
-                                          ),
-                                        ),
-                                ),
-                                const Icon(Icons.arrow_drop_down, color: AppColors.primary),
-                              ],
-                            ),
-                          ),
-                        ),
-                        if (state.hasError)
-                          Padding(
-                            padding: const EdgeInsets.only(left: 12, top: 6),
-                            child: Text(
-                              state.errorText!,
-                              style: const TextStyle(color: AppColors.mora, fontSize: 12),
-                            ),
-                          ),
-                      ],
-                    );
-                  },
-                ),
-              const SizedBox(height: 24),
+              );
+            },
+          ),
+      ],
+    );
+  }
 
-              // Monto de Capital
-              const Text(
-                'Capital a Desembolsar (Bs)',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: AppColors.primaryDark,
-                ),
-              ),
-              const SizedBox(height: 8),
-              TextFormField(
-                controller: _capitalCtrl,
+  /// Tarjeta 2: Condiciones esenciales (Capital con chips, tasa y ciclo de corte)
+  Widget _buildCardCondicionesPrestamo() {
+    final capVal = double.tryParse(_capitalCtrl.text) ?? 0.0;
+    final esCapValido = capVal > 0 && capVal <= 10000000;
+    final tasaVal = double.tryParse(_tasaCtrl.text) ?? -1.0;
+    final esTasaValida = tasaVal >= 0 && tasaVal <= 500;
+
+    return _buildCardContenedor(
+      titulo: 'Condiciones del Préstamo',
+      subtitulo: 'Capital, tasa pactada y ciclo de cobro',
+      icono: Icons.attach_money_rounded,
+      colorIcono: AppColors.desembolso,
+      colorFondoIcono: AppColors.desembolsoContainer,
+      children: [
+        _buildLabel('Capital a Desembolsar (Bs)'),
+        TextFormField(
+          controller: _capitalCtrl,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          maxLength: 10,
+          inputFormatters: [
+            FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}')),
+          ],
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppColors.primaryDark),
+          decoration: _buildInputDecoration(
+            hintText: 'Ej: 1000',
+            prefixIcon: Icons.payments_outlined,
+            prefixText: _capitalCtrl.text.isNotEmpty ? 'Bs  ' : null,
+            esRequerido: true,
+            esValido: esCapValido,
+          ),
+          validator: (val) {
+            if (val == null || val.trim().isEmpty) return 'Ingresá el monto de capital';
+            final numVal = double.tryParse(val.trim()) ?? 0.0;
+            if (numVal <= 0) return 'El capital debe ser mayor a 0';
+            if (numVal > 10000000) return 'El monto máximo es de Bs 10,000,000';
+            return null;
+          },
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            _buildChipRapido('Bs 500', 500),
+            _buildChipRapido('Bs 1,000', 1000),
+            _buildChipRapido('Bs 2,000', 2000),
+            _buildChipRapido('Bs 5,000', 5000),
+          ],
+        ),
+        const SizedBox(height: 20),
+        _buildLabel('Tasa de Interés y Período'),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              flex: 2,
+              child: TextFormField(
+                controller: _tasaCtrl,
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                maxLength: 10,
+                maxLength: 5,
                 inputFormatters: [
                   FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}')),
                 ],
-                style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: AppColors.primary),
-                decoration: const InputDecoration(
-                  counterText: '',
-                  prefixText: 'Bs  ',
-                  prefixStyle: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: AppColors.primary),
-                  labelText: 'Monto de Capital *',
-                  hintText: 'Ej: 1000',
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                decoration: _buildInputDecoration(
+                  hintText: 'Ej: 20',
+                  prefixIcon: Icons.percent_rounded,
+                  suffixText: '%',
+                  esRequerido: true,
+                  esValido: esTasaValida,
                 ),
-                onChanged: (_) => _onValoresCambiados(),
                 validator: (val) {
-                  if (val == null || val.trim().isEmpty) return 'Ingresá el monto de capital';
-                  final numVal = double.tryParse(val.trim()) ?? 0.0;
-                  if (numVal <= 0) return 'El capital debe ser mayor a 0';
-                  if (numVal > 10000000) return 'El monto máximo es de Bs 10,000,000';
+                  if (val == null || val.trim().isEmpty) return 'Ingresá la tasa';
+                  final numVal = double.tryParse(val.trim());
+                  if (numVal == null) return 'Inválida';
+                  if (numVal < 0) return '>= 0';
+                  if (numVal > 500) return '<= 500%';
                   return null;
                 },
               ),
-              const SizedBox(height: 8),
-              // Chips de incremento rápido
-              Wrap(
-                spacing: 8,
-                children: [
-                  ActionChip(label: const Text('+ Bs 500'), onPressed: () => _agregarCapitalRapido(500)),
-                  ActionChip(label: const Text('+ Bs 1,000'), onPressed: () => _agregarCapitalRapido(1000)),
-                  ActionChip(label: const Text('+ Bs 2,000'), onPressed: () => _agregarCapitalRapido(2000)),
-                  ActionChip(label: const Text('+ Bs 5,000'), onPressed: () => _agregarCapitalRapido(5000)),
-                ],
-              ),
-              const SizedBox(height: 24),
-
-              // Tasa y Periodicidad
-              const Text(
-                'Condiciones de Interés',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: AppColors.primaryDark,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              flex: 3,
+              child: DropdownButtonFormField<PeriodoTasa>(
+                value: _periodoTasa,
+                items: PeriodoTasa.values.map((p) {
+                  return DropdownMenuItem(value: p, child: Text(p.etiqueta));
+                }).toList(),
+                onChanged: (val) {
+                  if (val != null) {
+                    setState(() {
+                      _periodoTasa = val;
+                      if (_periodoTasa == PeriodoTasa.diario) {
+                        _prorratearInteres = false;
+                      }
+                    });
+                    _onValoresCambiados();
+                  }
+                },
+                decoration: _buildInputDecoration(
+                  hintText: 'Período',
+                  prefixIcon: Icons.calendar_today_outlined,
                 ),
               ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    flex: 2,
-                    child: TextFormField(
-                      controller: _tasaCtrl,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                      maxLength: 5,
-                      inputFormatters: [
-                        FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}')),
-                      ],
-                      decoration: const InputDecoration(
-                        counterText: '',
-                        labelText: 'Tasa (%) *',
-                        hintText: 'Ej: 20',
-                        suffixText: '%',
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        _buildLabel('Día de Cobro'),
+        _buildConfiguracionCorte(),
+      ],
+    );
+  }
+
+  /// Tarjeta 3: Resumen dinámico en vivo de liquidación al 1° corte
+  Widget _buildResumenLiquidacionEnVivo() {
+    return AnimatedOpacity(
+      opacity: _calculandoResumen ? 0.6 : 1.0,
+      duration: const Duration(milliseconds: 150),
+      child: Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: const Color(0xFF7C3AED).withValues(alpha: 0.3)),
+          boxShadow: [
+            BoxShadow(
+              color: const Color(0xFF7C3AED).withValues(alpha: 0.04),
+              blurRadius: 8,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: const BoxDecoration(
+                    color: Color(0xFFF5F3FF),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(Icons.receipt_long_outlined, color: Color(0xFF7C3AED), size: 20),
+                ),
+                const SizedBox(width: 12),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Resumen de Liquidación',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.bold,
+                          color: AppColors.primaryDark,
+                        ),
                       ),
-                      onChanged: (_) => _onValoresCambiados(),
-                      validator: (val) {
-                        if (val == null || val.trim().isEmpty) return 'Ingresá la tasa';
-                        final numVal = double.tryParse(val.trim());
-                        if (numVal == null) return 'Tasa inválida';
-                        if (numVal < 0) return 'No puede ser negativa';
-                        if (numVal > 500) return 'Máximo 500%';
-                        return null;
-                      },
+                      Text(
+                        'Proyección estimada al primer corte',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (_calculandoResumen)
+                  const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF7C3AED)),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text('Capital inicial:', style: TextStyle(color: AppColors.textSecondary, fontSize: 13)),
+                Text(_capitalActual.formatBs(), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  _aplicaProrrateoPrimerCorte
+                      ? 'Interés 1° corte (prorrateado):'
+                      : 'Interés ${_periodoTasa.etiqueta.toLowerCase()}:',
+                  style: const TextStyle(color: AppColors.textSecondary, fontSize: 13),
+                ),
+                Text(
+                  _interesPrimerCorte.formatBs(),
+                  style: const TextStyle(fontWeight: FontWeight.bold, color: AppColors.primary, fontSize: 13),
+                ),
+              ],
+            ),
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: Divider(height: 1, color: AppColors.divider),
+            ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  'Total al primer corte:',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: AppColors.textPrimary),
+                ),
+                Text(
+                  (_capitalActual + _interesPrimerCorte).formatBs(),
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17, color: AppColors.primaryDark),
+                ),
+              ],
+            ),
+            _buildAlertaCortesRetroactivos(),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Acordeón colapsable para Opciones Avanzadas (Sin badges)
+  void _toggleOpcionesAvanzadas() {
+    final nuevoEstado = !_mostrarOpcionesAvanzadas;
+    setState(() {
+      _mostrarOpcionesAvanzadas = nuevoEstado;
+    });
+
+    if (nuevoEstado) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final ctx = _avanzadasKey.currentContext;
+        if (ctx != null) {
+          Scrollable.ensureVisible(
+            ctx,
+            duration: const Duration(milliseconds: 350),
+            curve: Curves.easeInOutCubic,
+            alignment: 0.05,
+          );
+        }
+      });
+    }
+  }
+
+  /// Divisor horizontal interactivo con botón sutil para Opciones Avanzadas
+  Widget _buildBotonColapsableAvanzadas() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          const Expanded(
+            child: Divider(
+              color: AppColors.divider,
+              thickness: 1,
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Material(
+              color: _mostrarOpcionesAvanzadas
+                  ? AppColors.primaryContainer.withValues(alpha: 0.35)
+                  : Colors.white,
+              borderRadius: BorderRadius.circular(20),
+              elevation: 0,
+              child: InkWell(
+                onTap: _toggleOpcionesAvanzadas,
+                borderRadius: BorderRadius.circular(20),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color: _mostrarOpcionesAvanzadas
+                          ? AppColors.primary.withValues(alpha: 0.35)
+                          : AppColors.border,
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.tune_rounded,
+                        size: 15,
+                        color: _mostrarOpcionesAvanzadas ? AppColors.primary : AppColors.textSecondary,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        'Opciones Avanzadas',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: _mostrarOpcionesAvanzadas ? AppColors.primaryDark : AppColors.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Icon(
+                        _mostrarOpcionesAvanzadas
+                            ? Icons.keyboard_arrow_up_rounded
+                            : Icons.keyboard_arrow_down_rounded,
+                        size: 18,
+                        color: _mostrarOpcionesAvanzadas ? AppColors.primary : AppColors.textSecondary,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const Expanded(
+            child: Divider(
+              color: AppColors.divider,
+              thickness: 1,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Tarjeta 4: Opciones avanzadas de Entrega y Modalidad
+  Widget _buildCardEntregaYModalidad() {
+    return _buildCardContenedor(
+      titulo: 'Entrega y Modalidad',
+      subtitulo: 'Fecha de desembolso, prorrateo y modalidad',
+      icono: Icons.event_available_outlined,
+      colorIcono: const Color(0xFF0D9488),
+      colorFondoIcono: const Color(0xFFCCFBF1),
+      children: [
+        _buildSelectorFechaEntrega(),
+        if (_periodoTasa != PeriodoTasa.diario) ...[
+          const SizedBox(height: 16),
+          _buildSwitchProrrateo(),
+        ],
+        const SizedBox(height: 16),
+        _buildSelectorModalidad(),
+      ],
+    );
+  }
+
+  /// Tarjeta 5: Opciones avanzadas de Respaldo y Garantías
+  Widget _buildCardRespaldoYGarantias() {
+    return _buildCardContenedor(
+      titulo: 'Respaldo y Garantías',
+      subtitulo: 'Garante personal, prendas físicas y notas',
+      icono: Icons.shield_outlined,
+      colorIcono: const Color(0xFFD97706),
+      colorFondoIcono: const Color(0xFFFEF3C7),
+      children: [
+        _buildCampoNota(),
+        const SizedBox(height: 16),
+        _buildSeccionGarante(),
+        const SizedBox(height: 16),
+        _buildSeccionPrendas(),
+      ],
+    );
+  }
+
+  /// Barra flotante persistente con validación interactiva en tiempo real
+  Widget _buildBarraFlotanteDesembolso() {
+    final valido = _formularioValido;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: SizedBox(
+        width: double.infinity,
+        height: 52,
+        child: ElevatedButton(
+          onPressed: (_cargando || !valido) ? null : _guardarPrestamo,
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppColors.primary,
+            disabledBackgroundColor: const Color(0xFF859F91),
+            foregroundColor: Colors.white,
+            disabledForegroundColor: Colors.white.withValues(alpha: 0.92),
+            elevation: valido ? 6 : 2,
+            shadowColor: valido
+                ? AppColors.primary.withValues(alpha: 0.35)
+                : Colors.black.withValues(alpha: 0.08),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          ),
+          child: _cargando
+              ? const Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    SizedBox(
+                      height: 20,
+                      width: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    ),
+                    SizedBox(width: 12),
+                    Text(
+                      'Desembolsando...',
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                    ),
+                  ],
+                )
+              : Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      valido ? Icons.check_circle_outline : Icons.lock_outline,
+                      size: 20,
+                      color: Colors.white,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      _mensajeBotonFlotante,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 15,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ],
+                ),
+        ),
+      ),
+    );
+  }
+
+  void _mostrarDialogoProrrateo() {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Row(
+          children: [
+            Icon(Icons.pie_chart_outline, color: AppColors.primary, size: 22),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Prorrateo de Interés',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'El prorrateo es una regla de proporcionalidad temporal diaria que calcula el interés exacto según los días reales de uso del dinero en cada momento:',
+                style: TextStyle(fontSize: 13, height: 1.4, color: AppColors.textPrimary),
+              ),
+              const SizedBox(height: 12),
+              const Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('1. ', style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.primaryDark, fontSize: 13)),
                   Expanded(
-                    flex: 3,
-                    child: DropdownButtonFormField<PeriodoTasa>(
-                      initialValue: _periodoTasa,
-                      items: PeriodoTasa.values.map((p) {
-                        return DropdownMenuItem(value: p, child: Text(p.etiqueta));
-                      }).toList(),
-                      onChanged: (val) {
-                        if (val != null) {
-                          setState(() {
-                            _periodoTasa = val;
-                            if (_periodoTasa == PeriodoTasa.diario) {
-                              _prorratearInteres = false;
-                            }
-                          });
-                          _onValoresCambiados();
-                        }
-                      },
-                      decoration: const InputDecoration(labelText: 'Período'),
+                    child: Text(
+                      'Desembolso inicial a mitad de ciclo: Cobra únicamente los días transcurridos entre la fecha de entrega y la fecha del primer corte.',
+                      style: TextStyle(fontSize: 12.5, height: 1.35),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              const Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('2. ', style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.primaryDark, fontSize: 13)),
+                  Expanded(
+                    child: Text(
+                      'Amortizaciones anticipadas a capital: Si el cliente abona capital antes del corte, el interés se calcula en dos tramos proporcionales (días con capital anterior y días con el nuevo saldo reducido).',
+                      style: TextStyle(fontSize: 12.5, height: 1.35),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              const Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('3. ', style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.primaryDark, fontSize: 13)),
+                  Expanded(
+                    child: Text(
+                      'Ampliaciones o desembolsos adicionales: Los montos extras entregados a mitad de mes devengan interés únicamente desde el día de su entrega hasta el corte.',
+                      style: TextStyle(fontSize: 12.5, height: 1.35),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              const Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('4. ', style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.primaryDark, fontSize: 13)),
+                  Expanded(
+                    child: Text(
+                      'Modificación o reestructuración de tasa: Si se pacta una nueva tasa a mitad de período, se aplica la tasa anterior hasta la fecha de cambio y la nueva en los días restantes.',
+                      style: TextStyle(fontSize: 12.5, height: 1.35),
                     ),
                   ),
                 ],
               ),
               const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceElevated.withValues(alpha: 0.5),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppColors.divider),
+                ),
+                child: const Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.compare_arrows_rounded, size: 16, color: AppColors.primary),
+                        SizedBox(width: 6),
+                        Text(
+                          'Con vs Sin Prorrateo',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.primaryDark),
+                        ),
+                      ],
+                    ),
+                    SizedBox(height: 6),
+                    Text(
+                      '• Con prorrateo: Cobro financiero exacto. Se paga por los días reales que el cliente tuvo el dinero en mano.',
+                      style: TextStyle(fontSize: 12, height: 1.35, color: AppColors.textPrimary),
+                    ),
+                    SizedBox(height: 4),
+                    Text(
+                      '• Sin prorrateo: Práctica de período cerrado. Se cobra siempre la cuota completa del período (semana o mes cerrado), sin importar en qué día se inició o modificó el crédito.',
+                      style: TextStyle(fontSize: 12, height: 1.35, color: AppColors.textSecondary),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.primary,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Entendido'),
+          ),
+        ],
+      ),
+    );
+  }
 
-              // Selector interactivo de corte según período
-              _buildConfiguracionCorte(),
+  void _mostrarDialogoModalidad() {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Row(
+          children: [
+            Icon(Icons.calculate_outlined, color: AppColors.primary, size: 22),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Modalidades de Cálculo',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Interés Simple',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5, color: AppColors.primaryDark),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'El interés se calcula siempre sobre el capital original. El interés acumulado impago nunca genera nuevos intereses.',
+                style: TextStyle(fontSize: 12.5, height: 1.35),
+              ),
               const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceElevated.withValues(alpha: 0.5),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppColors.divider),
+                ),
+                child: const Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.show_chart, size: 15, color: AppColors.primary),
+                        SizedBox(width: 6),
+                        Text(
+                          'Ejemplo Simple',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.primaryDark),
+                        ),
+                      ],
+                    ),
+                    SizedBox(height: 4),
+                    Text(
+                      'Prestás Bs 1,000 al 20% mensual:\n• Mes 1: Genera Bs 200.\n• Mes 2 (si no pagó): Acumula Bs 400 de interés total. El capital sigue siendo exactamente Bs 1,000.',
+                      style: TextStyle(fontSize: 12, height: 1.35, color: AppColors.textPrimary),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+              const Text(
+                'Interés Compuesto',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5, color: AppColors.primaryDark),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Si el cliente no paga los intereses al vencimiento, el interés impago se suma al capital (capitalización), generando intereses sobre una deuda mayor.',
+                style: TextStyle(fontSize: 12.5, height: 1.35),
+              ),
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceElevated.withValues(alpha: 0.5),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppColors.divider),
+                ),
+                child: const Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.stacked_line_chart, size: 15, color: AppColors.primary),
+                        SizedBox(width: 6),
+                        Text(
+                          'Ejemplo Compuesto',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.primaryDark),
+                        ),
+                      ],
+                    ),
+                    SizedBox(height: 4),
+                    Text(
+                      'Prestás Bs 1,000 al 20% mensual:\n• Mes 1: Debe Bs 200 de interés.\n• Si no paga, se capitaliza: la nueva deuda es Bs 1,200.\n• Mes 2: El 20% se calcula sobre Bs 1,200 = Bs 240.',
+                      style: TextStyle(fontSize: 12, height: 1.35, color: AppColors.textPrimary),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.primary,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Entendido'),
+          ),
+        ],
+      ),
+    );
+  }
 
-              // Opción de Prorrateo de Interés (no aplica a diario)
-              if (_periodoTasa != PeriodoTasa.diario) ...[
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: AppColors.divider),
+  /// Switch de prorrateo con diálogo explicativo pedagógico
+  Widget _buildSwitchProrrateo() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Row(
+              children: [
+                const Text(
+                  'Prorratear interés',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 14,
+                    color: AppColors.textPrimary,
                   ),
-                  child: Row(
+                ),
+                const SizedBox(width: 6),
+                Tooltip(
+                  message: 'Explicación de prorrateo',
+                  child: InkWell(
+                    onTap: _mostrarDialogoProrrateo,
+                    borderRadius: BorderRadius.circular(16),
+                    child: const Padding(
+                      padding: EdgeInsets.all(4),
+                      child: Icon(Icons.info_outline, size: 18, color: AppColors.primary),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Switch(
+            value: _prorratearInteres,
+            activeColor: AppColors.primary,
+            onChanged: (val) {
+              setState(() => _prorratearInteres = val);
+              _onValoresCambiados();
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Selector de modalidad simple vs compuesto con diálogo pedagógico
+  Widget _buildSelectorModalidad() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Text(
+              'Modalidad de Cálculo',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: AppColors.textPrimary,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Tooltip(
+              message: 'Diferencia entre Interés Simple y Compuesto',
+              child: InkWell(
+                onTap: _mostrarDialogoModalidad,
+                borderRadius: BorderRadius.circular(16),
+                child: const Padding(
+                  padding: EdgeInsets.all(4),
+                  child: Icon(Icons.info_outline, size: 18, color: AppColors.primary),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        SegmentedButton<TipoModalidadInteres>(
+          style: SegmentedButton.styleFrom(
+            selectedBackgroundColor: AppColors.primary.withValues(alpha: 0.15),
+            selectedForegroundColor: AppColors.primaryDark,
+            foregroundColor: AppColors.textSecondary,
+          ),
+          segments: const [
+            ButtonSegment(
+              value: TipoModalidadInteres.simple,
+              label: Text('Interés Simple'),
+              icon: Icon(Icons.show_chart),
+            ),
+            ButtonSegment(
+              value: TipoModalidadInteres.compuesto,
+              label: Text('Compuesto'),
+              icon: Icon(Icons.stacked_line_chart),
+            ),
+          ],
+          selected: {_modalidad},
+          onSelectionChanged: (val) => setState(() => _modalidad = val.first),
+        ),
+      ],
+    );
+  }
+
+  /// Chip rápido de incremento de capital con animación de escala
+  Widget _buildChipRapido(String texto, double valor) {
+    return _BotonChipRapido(
+      texto: texto,
+      valor: valor,
+      onTap: () => _agregarCapitalRapido(valor),
+    );
+  }
+
+  /// Label superior estático sin cortes de borde
+  Widget _buildLabel(String texto) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Text(
+        texto,
+        style: const TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: AppColors.textPrimary,
+        ),
+      ),
+    );
+  }
+
+  /// Decoración unificada de campos de texto
+  InputDecoration _buildInputDecoration({
+    required String hintText,
+    required IconData prefixIcon,
+    String? prefixText,
+    String? suffixText,
+    bool esRequerido = false,
+    bool esValido = false,
+  }) {
+    final Color colorFondo;
+    final Color colorBorde;
+    final Color colorIcono;
+
+    if (esValido) {
+      colorFondo = AppColors.primaryContainer.withValues(alpha: 0.35);
+      colorBorde = AppColors.primary;
+      colorIcono = AppColors.primary;
+    } else if (esRequerido) {
+      colorFondo = const Color(0xFFF0FDF5);
+      colorBorde = AppColors.primary.withValues(alpha: 0.35);
+      colorIcono = AppColors.primary.withValues(alpha: 0.75);
+    } else {
+      colorFondo = AppColors.surfaceSubtle;
+      colorBorde = AppColors.border;
+      colorIcono = AppColors.textSecondary;
+    }
+
+    final bordeActivo = BorderSide(color: colorBorde, width: esValido ? 1.5 : 1.0);
+
+    return InputDecoration(
+      counterText: '',
+      hintText: hintText,
+      hintStyle: TextStyle(
+        color: AppColors.textMuted.withValues(alpha: 0.65),
+        fontSize: 14,
+      ),
+      prefixText: prefixText,
+      prefixStyle: const TextStyle(
+        fontSize: 18,
+        fontWeight: FontWeight.bold,
+        color: AppColors.primary,
+      ),
+      suffixText: suffixText,
+      suffixStyle: const TextStyle(
+        fontSize: 15,
+        fontWeight: FontWeight.bold,
+        color: AppColors.primary,
+      ),
+      prefixIcon: Icon(prefixIcon, size: 20, color: colorIcono),
+      filled: true,
+      fillColor: colorFondo,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: bordeActivo,
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: bordeActivo,
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: AppColors.primary, width: 1.8),
+      ),
+      errorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: AppColors.mora),
+      ),
+    );
+  }
+
+  /// Tarjeta estilizada con cabecera temática e icono distintivo
+  Widget _buildCardContenedor({
+    required String titulo,
+    required String subtitulo,
+    required IconData icono,
+    required Color colorIcono,
+    required Color colorFondoIcono,
+    required List<Widget> children,
+    Widget? trailing,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppColors.border),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.02),
+            blurRadius: 6,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: colorFondoIcono,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(icono, color: colorIcono, size: 20),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      titulo,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                        color: AppColors.primaryDark,
+                      ),
+                    ),
+                    Text(
+                      subtitulo,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (trailing != null) trailing,
+            ],
+          ),
+          const SizedBox(height: 16),
+          ...children,
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSelectorFechaEntrega() {
+    final now = DateTime.now();
+    final hoy = DateTime(now.year, now.month, now.day);
+    final esHoy = _fechaDesembolsoSeleccionada.year == hoy.year &&
+        _fechaDesembolsoSeleccionada.month == hoy.month &&
+        _fechaDesembolsoSeleccionada.day == hoy.day;
+    final diasAtras = hoy.difference(_fechaDesembolsoSeleccionada).inDays;
+
+    final limiteInferior = hoy.subtract(const Duration(days: 7));
+    final anio = _anioEntregaDeseado;
+    final mes = _mesEntregaDeseado;
+    final diasEnMesActual = CalculadorFechasCorte.diasEnMes(anio, mes);
+    final primerDiaMes = DateTime(anio, mes, 1);
+    final offsetPrimerDia = primerDiaMes.weekday - 1; // 0..6
+    const diasSemanaHeader = ['L', 'M', 'X', 'J', 'V', 'S', 'D'];
+    const mesesNombres = [
+      'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
+      'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'
+    ];
+    final nombreMes = '${mesesNombres[mes - 1]} $anio';
+
+    final primerDiaMesActual = DateTime(anio, mes, 1);
+    final primerDiaLimite = DateTime(limiteInferior.year, limiteInferior.month, 1);
+    final primerDiaHoy = DateTime(hoy.year, hoy.month, 1);
+    final puedeIrAtras = primerDiaMesActual.isAfter(primerDiaLimite);
+    final puedeIrAdelante = primerDiaMesActual.isBefore(primerDiaHoy);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildLabel('Fecha de Entrega del Dinero'),
+        Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 320),
+            child: Container(
+              margin: const EdgeInsets.only(bottom: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: AppColors.divider),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Expanded(
-                        child: Row(
-                          children: [
-                            const Text(
-                              'Prorratear interés',
-                              style: TextStyle(
-                                fontWeight: FontWeight.w600,
-                                fontSize: 15,
-                                color: AppColors.textPrimary,
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (puedeIrAtras || puedeIrAdelante)
+                            InkWell(
+                              onTap: puedeIrAtras
+                                  ? () {
+                                      setState(() {
+                                        if (_mesEntregaDeseado == 1) {
+                                          _mesEntregaDeseado = 12;
+                                          _anioEntregaDeseado--;
+                                        } else {
+                                          _mesEntregaDeseado--;
+                                        }
+                                      });
+                                    }
+                                  : null,
+                              borderRadius: BorderRadius.circular(6),
+                              child: Padding(
+                                padding: const EdgeInsets.all(4),
+                                child: Icon(
+                                  Icons.chevron_left,
+                                  size: 20,
+                                  color: puedeIrAtras ? AppColors.primary : Colors.grey.shade300,
+                                ),
                               ),
                             ),
-                            const SizedBox(width: 4),
-                            IconButton(
-                              icon: const Icon(Icons.info_outline, size: 20, color: AppColors.primary),
-                              tooltip: 'Explicación de prorrateo',
-                              onPressed: () {
-                                showDialog(
-                                  context: context,
-                                  builder: (ctx) => AlertDialog(
-                                    title: const Row(
-                                      children: [
-                                        Icon(Icons.pie_chart_outline, color: AppColors.primary, size: 22),
-                                        SizedBox(width: 8),
-                                        Expanded(
-                                          child: Text(
-                                            'Prorrateo de Interés',
-                                            style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    content: SingleChildScrollView(
-                                      child: Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          const Text(
-                                            'El prorrateo aplica únicamente al primer corte cuando el préstamo se entrega a mitad de período:',
-                                            style: TextStyle(fontSize: 13, height: 1.4, color: AppColors.textPrimary),
-                                          ),
-                                          const SizedBox(height: 12),
-                                          const Row(
-                                            crossAxisAlignment: CrossAxisAlignment.start,
-                                            children: [
-                                              Text('• ', style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.primaryDark)),
-                                              Expanded(
-                                                child: Text(
-                                                  'Activado: El primer cobro cobra solo los días reales transcurridos desde el desembolso hasta la fecha de corte. Los cortes siguientes cobrarán el período completo.',
-                                                  style: TextStyle(fontSize: 12.5, height: 1.35),
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                          const SizedBox(height: 8),
-                                          const Row(
-                                            crossAxisAlignment: CrossAxisAlignment.start,
-                                            children: [
-                                              Text('• ', style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.primaryDark)),
-                                              Expanded(
-                                                child: Text(
-                                                  'Desactivado: El primer corte cobra la cuota completa del período, sin importar cuántos días faltaban (práctica informal habitual).',
-                                                  style: TextStyle(fontSize: 12.5, height: 1.35),
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                          const SizedBox(height: 14),
-                                          Container(
-                                            padding: const EdgeInsets.all(12),
-                                            decoration: BoxDecoration(
-                                              color: AppColors.surfaceElevated.withValues(alpha: 0.5),
-                                              borderRadius: BorderRadius.circular(10),
-                                              border: Border.all(color: AppColors.divider),
-                                            ),
-                                            child: const Column(
-                                              crossAxisAlignment: CrossAxisAlignment.start,
-                                              children: [
-                                                Row(
-                                                  children: [
-                                                    Icon(Icons.lightbulb_outline, size: 16, color: AppColors.primary),
-                                                    SizedBox(width: 6),
-                                                    Text(
-                                                      'Ejemplo práctico',
-                                                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.primaryDark),
-                                                    ),
-                                                  ],
-                                                ),
-                                                SizedBox(height: 6),
-                                                Text(
-                                                  'Prestás Bs 1,000 al 20% mensual el día 20, con corte fijado los días 30 (solo pasaron 10 días):',
-                                                  style: TextStyle(fontSize: 12, height: 1.35, color: AppColors.textSecondary),
-                                                ),
-                                                SizedBox(height: 6),
-                                                Text(
-                                                  '• Con prorrateo: 1° corte cobra solo 10 días = Bs 67.\n• Sin prorrateo: 1° corte cobra el mes completo = Bs 200.',
-                                                  style: TextStyle(fontSize: 12, height: 1.4, fontWeight: FontWeight.w600, color: AppColors.textPrimary),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                    actions: [
-                                      ElevatedButton(
-                                        onPressed: () => Navigator.pop(ctx),
-                                        child: const Text('Entendido'),
-                                      ),
-                                    ],
-                                  ),
-                                );
-                              },
+                          Text(
+                            nombreMes,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.bold,
+                              color: AppColors.textPrimary,
                             ),
-                          ],
-                        ),
+                          ),
+                          if (puedeIrAtras || puedeIrAdelante)
+                            InkWell(
+                              onTap: puedeIrAdelante
+                                  ? () {
+                                      setState(() {
+                                        if (_mesEntregaDeseado == 12) {
+                                          _mesEntregaDeseado = 1;
+                                          _anioEntregaDeseado++;
+                                        } else {
+                                          _mesEntregaDeseado++;
+                                        }
+                                      });
+                                    }
+                                  : null,
+                              borderRadius: BorderRadius.circular(6),
+                              child: Padding(
+                                padding: const EdgeInsets.all(4),
+                                child: Icon(
+                                  Icons.chevron_right,
+                                  size: 20,
+                                  color: puedeIrAdelante ? AppColors.primary : Colors.grey.shade300,
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
-                      Switch(
-                        value: _prorratearInteres,
-                        activeThumbColor: AppColors.primary,
-                        onChanged: (val) {
-                          setState(() => _prorratearInteres = val);
-                          _onValoresCambiados();
-                        },
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: (esHoy ? AppColors.primary : const Color(0xFF0D9488)).withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          esHoy
+                              ? 'Hoy: Día ${hoy.day}'
+                              : 'Hace $diasAtras ${diasAtras == 1 ? 'día' : 'días'}',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: esHoy ? AppColors.primary : const Color(0xFF0D9488),
+                          ),
+                        ),
                       ),
                     ],
                   ),
-                ),
-                const SizedBox(height: 16),
-              ],
+                  const SizedBox(height: 10),
 
-              // Tarjeta Cronograma Proyectado de Cortes (atenuado durante recálculo)
-              AnimatedOpacity(
-                opacity: _calculandoResumen ? 0.5 : 1.0,
-                duration: const Duration(milliseconds: 150),
-                child: _buildCronogramaProyectado(),
-              ),
-              const SizedBox(height: 16),
-
-              // Modalidad (Simple vs Compuesto) con explicación educativa
-              Row(
-                children: [
-                  const Text(
-                    'Modalidad de Cálculo',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.textSecondary,
-                    ),
+                  // Cabecera L M X J V S D
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      for (final d in diasSemanaHeader)
+                        Expanded(
+                          child: Center(
+                            child: Text(
+                              d,
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                                color: AppColors.textMuted,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
-                  const SizedBox(width: 4),
-                  IconButton(
-                    icon: const Icon(Icons.info_outline, size: 20, color: AppColors.primary),
-                    tooltip: 'Diferencia entre Interés Simple y Compuesto',
-                    onPressed: () {
-                      showDialog(
-                        context: context,
-                        builder: (ctx) => AlertDialog(
-                          title: const Row(
+                  const SizedBox(height: 6),
+                  const Divider(height: 1),
+                  const SizedBox(height: 6),
+
+                  // Cuadrícula de días
+                  GridView.builder(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    itemCount: offsetPrimerDia + diasEnMesActual,
+                    gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 7,
+                      mainAxisSpacing: 4,
+                      crossAxisSpacing: 4,
+                      childAspectRatio: 1.0,
+                    ),
+                    itemBuilder: (ctx, index) {
+                      if (index < offsetPrimerDia) {
+                        return const SizedBox.shrink();
+                      }
+
+                      final diaNumero = index - offsetPrimerDia + 1;
+                      final fechaDia = DateTime(anio, mes, diaNumero);
+                      final esHabilitado = !fechaDia.isBefore(limiteInferior) && !fechaDia.isAfter(hoy);
+                      final esDiaHoy = diaNumero == hoy.day && mes == hoy.month && anio == hoy.year;
+                      final esSeleccionado = diaNumero == _fechaDesembolsoSeleccionada.day &&
+                          mes == _fechaDesembolsoSeleccionada.month &&
+                          anio == _fechaDesembolsoSeleccionada.year;
+
+                      return InkWell(
+                        onTap: esHabilitado
+                            ? () {
+                                setState(() {
+                                  _fechaDesembolsoSeleccionada = fechaDia;
+                                });
+                                _onValoresCambiados();
+                              }
+                            : null,
+                        borderRadius: BorderRadius.circular(6),
+                        child: Container(
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: esSeleccionado
+                                ? AppColors.primary
+                                : esDiaHoy
+                                    ? AppColors.primary.withValues(alpha: 0.12)
+                                    : esHabilitado
+                                        ? AppColors.surfaceElevated.withValues(alpha: 0.3)
+                                        : Colors.transparent,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: esSeleccionado
+                                  ? AppColors.primary
+                                  : esDiaHoy
+                                      ? AppColors.primary
+                                      : esHabilitado
+                                          ? AppColors.divider
+                                          : AppColors.divider.withValues(alpha: 0.25),
+                              width: esSeleccionado || esDiaHoy ? 1.5 : 1.0,
+                            ),
+                          ),
+                          child: Stack(
+                            fit: StackFit.expand,
+                            alignment: Alignment.center,
                             children: [
-                              Icon(Icons.calculate_outlined, color: AppColors.primary, size: 22),
-                              SizedBox(width: 8),
-                              Expanded(
+                              Center(
                                 child: Text(
-                                  'Modalidades de Cálculo',
-                                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                                  '$diaNumero',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: esSeleccionado || esDiaHoy
+                                        ? FontWeight.bold
+                                        : esHabilitado
+                                            ? FontWeight.w500
+                                            : FontWeight.normal,
+                                    color: esSeleccionado
+                                        ? Colors.white
+                                        : !esHabilitado
+                                            ? AppColors.textMuted.withValues(alpha: 0.28)
+                                            : esDiaHoy
+                                                ? AppColors.primary
+                                                : AppColors.textPrimary,
+                                  ),
                                 ),
                               ),
+                              if (esDiaHoy)
+                                Positioned(
+                                  top: 3,
+                                  right: 3,
+                                  child: Container(
+                                    width: 4.5,
+                                    height: 4.5,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: esSeleccionado ? Colors.white : AppColors.primary,
+                                    ),
+                                  ),
+                                ),
                             ],
                           ),
-                          content: SingleChildScrollView(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Text(
-                                  'Interés Simple',
-                                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5, color: AppColors.primaryDark),
-                                ),
-                                const SizedBox(height: 4),
-                                const Text(
-                                  'El interés se calcula siempre sobre el capital original. El interés acumulado impago nunca genera nuevos intereses.',
-                                  style: TextStyle(fontSize: 12.5, height: 1.35),
-                                ),
-                                const SizedBox(height: 8),
-                                Container(
-                                  padding: const EdgeInsets.all(10),
-                                  decoration: BoxDecoration(
-                                    color: AppColors.surfaceElevated.withValues(alpha: 0.5),
-                                    borderRadius: BorderRadius.circular(10),
-                                    border: Border.all(color: AppColors.divider),
-                                  ),
-                                  child: const Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
-                                        children: [
-                                          Icon(Icons.show_chart, size: 15, color: AppColors.primary),
-                                          SizedBox(width: 6),
-                                          Text(
-                                            'Ejemplo Simple',
-                                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.primaryDark),
-                                          ),
-                                        ],
-                                      ),
-                                      SizedBox(height: 4),
-                                      Text(
-                                        'Prestás Bs 1,000 al 20% mensual:\n• Mes 1: Genera Bs 200.\n• Mes 2 (si no pagó): Acumula Bs 400 de interés total. El capital sigue siendo exactamente Bs 1,000.',
-                                        style: TextStyle(fontSize: 12, height: 1.35, color: AppColors.textPrimary),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(height: 14),
-                                const Text(
-                                  'Interés Compuesto',
-                                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5, color: AppColors.primaryDark),
-                                ),
-                                const SizedBox(height: 4),
-                                const Text(
-                                  'Si el cliente no paga los intereses al vencimiento, el interés impago se suma al capital (capitalización), generando intereses sobre una deuda mayor.',
-                                  style: TextStyle(fontSize: 12.5, height: 1.35),
-                                ),
-                                const SizedBox(height: 8),
-                                Container(
-                                  padding: const EdgeInsets.all(10),
-                                  decoration: BoxDecoration(
-                                    color: AppColors.surfaceElevated.withValues(alpha: 0.5),
-                                    borderRadius: BorderRadius.circular(10),
-                                    border: Border.all(color: AppColors.divider),
-                                  ),
-                                  child: const Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
-                                        children: [
-                                          Icon(Icons.stacked_line_chart, size: 15, color: AppColors.primary),
-                                          SizedBox(width: 6),
-                                          Text(
-                                            'Ejemplo Compuesto',
-                                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.primaryDark),
-                                          ),
-                                        ],
-                                      ),
-                                      SizedBox(height: 4),
-                                      Text(
-                                        'Prestás Bs 1,000 al 20% mensual:\n• Mes 1: Debe Bs 200 de interés.\n• Si no paga, se capitaliza: la nueva deuda es Bs 1,200.\n• Mes 2: El 20% se calcula sobre Bs 1,200 = Bs 240.',
-                                        style: TextStyle(fontSize: 12, height: 1.35, color: AppColors.textPrimary),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          actions: [
-                            ElevatedButton(
-                              onPressed: () => Navigator.pop(ctx),
-                              child: const Text('Entendido'),
-                            ),
-                          ],
                         ),
                       );
                     },
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
-              SegmentedButton<TipoModalidadInteres>(
-                segments: const [
-                  ButtonSegment(
-                    value: TipoModalidadInteres.simple,
-                    label: Text('Interés Simple'),
-                    icon: Icon(Icons.show_chart),
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+          child: Row(
+            children: [
+              Icon(
+                esHoy ? Icons.check_circle_outline : Icons.history_rounded,
+                size: 14,
+                color: esHoy ? AppColors.primary : const Color(0xFF0D9488),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  esHoy
+                      ? 'Entrega pactada hoy (Fecha estándar de desembolso)'
+                      : 'Entrega retroactiva registrada el ${_formatearFechaCorta(_fechaDesembolsoSeleccionada)} (hace $diasAtras ${diasAtras == 1 ? 'día' : 'días'})',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: esHoy ? FontWeight.normal : FontWeight.w600,
+                    color: esHoy ? AppColors.textSecondary : const Color(0xFF0D9488),
                   ),
-                  ButtonSegment(
-                    value: TipoModalidadInteres.compuesto,
-                    label: Text('Compuesto'),
-                    icon: Icon(Icons.stacked_line_chart),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCampoNota() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildLabel('Motivo o Nota'),
+        TextFormField(
+          controller: _notaCtrl,
+          maxLength: 80,
+          decoration: _buildInputDecoration(
+            hintText: 'Ej: Mercadería feria, urgencia médica, personal...',
+            prefixIcon: Icons.edit_note_outlined,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSeccionGarante() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildLabel('Garante'),
+        InkWell(
+          onTap: _abrirSelectorGarante,
+          borderRadius: BorderRadius.circular(14),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              color: _garanteSeleccionado != null
+                  ? AppColors.surfaceSubtle
+                  : Colors.white,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: _garanteSeleccionado != null
+                    ? AppColors.primary.withValues(alpha: 0.5)
+                    : AppColors.border,
+                width: _garanteSeleccionado != null ? 1.5 : 1.0,
+              ),
+            ),
+            child: Row(
+              children: [
+                CircleAvatar(
+                  radius: 20,
+                  backgroundColor: _garanteSeleccionado != null
+                      ? AppColors.primaryContainer
+                      : Colors.grey.shade100,
+                  child: Icon(
+                    _garanteSeleccionado != null
+                        ? Icons.shield_outlined
+                        : Icons.person_off_outlined,
+                    color: _garanteSeleccionado != null
+                        ? AppColors.primary
+                        : Colors.grey,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: _garanteSeleccionado != null
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _garanteSeleccionado!.nombreVisual,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 15,
+                                color: AppColors.primaryDark,
+                              ),
+                            ),
+                            Text(
+                              'WhatsApp: ${_garanteSeleccionado!.telefonoPrincipal}',
+                              style: const TextStyle(
+                                color: AppColors.textSecondary,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        )
+                      : const Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Sin garante',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 14,
+                                color: AppColors.textPrimary,
+                              ),
+                            ),
+                            Text(
+                              'Toca para seleccionar un garante o aval...',
+                              style: TextStyle(
+                                color: AppColors.textMuted,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                ),
+                const Icon(Icons.arrow_drop_down, color: AppColors.primary),
+              ],
+            ),
+          ),
+        ),
+        if (_garanteSeleccionado != null) ...[
+          const SizedBox(height: 10),
+          TextFormField(
+            controller: _relacionGaranteCtrl,
+            maxLength: 50,
+            decoration: _buildInputDecoration(
+              hintText: 'Relación: Hermano, Amigo, Compañero de trabajo...',
+              prefixIcon: Icons.people_outline,
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildSeccionPrendas() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            _buildLabel('Garantías Físicas'),
+            TextButton.icon(
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                foregroundColor: AppColors.primary,
+              ),
+              onPressed: () => _abrirModalPrenda(),
+              icon: const Icon(Icons.add, size: 16),
+              label: const Text('Agregar Prenda', style: TextStyle(fontSize: 12)),
+            ),
+          ],
+        ),
+        if (_prendasIniciales.isEmpty)
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: AppColors.surfaceSubtle,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppColors.border),
+            ),
+            child: const Row(
+              children: [
+                Icon(Icons.info_outline, size: 20, color: AppColors.textMuted),
+                SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    'Sin prendas registradas. Tocá "Agregar Prenda" para registrar garantías físicas o en custodia.',
+                    style: TextStyle(color: AppColors.textSecondary, fontSize: 13),
+                  ),
+                ),
+              ],
+            ),
+          )
+        else ...[
+          const SizedBox(height: 4),
+          ...List.generate(_prendasIniciales.length, (idx) {
+            final p = _prendasIniciales[idx];
+            return Container(
+              margin: EdgeInsets.only(bottom: idx < _prendasIniciales.length - 1 ? 8 : 0),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: AppColors.surfaceSubtle,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppColors.border),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    margin: const EdgeInsets.only(top: 2),
+                    width: 36,
+                    height: 36,
+                    decoration: const BoxDecoration(
+                      color: Color(0xFFFEF3C7),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.inventory_2_outlined,
+                      size: 18,
+                      color: Color(0xFFD97706),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          p.descripcion,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 14,
+                            color: AppColors.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          'Tipo: ${p.tipo.etiqueta}',
+                          style: const TextStyle(
+                            color: AppColors.textSecondary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        if (p.valorEstimado != null) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            'Valor est: ${p.valorEstimado!.formatBs()}',
+                            style: const TextStyle(
+                              color: AppColors.textSecondary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                        if (p.fechaRecepcion != null) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            'Recibida: ${_formatearFechaCorta(p.fechaRecepcion!)}',
+                            style: const TextStyle(
+                              color: AppColors.textSecondary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                        if (p.notas != null && p.notas!.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                              p.notas!,
+                              style: const TextStyle(
+                                color: AppColors.textMuted,
+                                fontSize: 11,
+                                fontStyle: FontStyle.italic,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.edit_outlined, size: 20, color: AppColors.textSecondary),
+                    tooltip: 'Editar',
+                    onPressed: () => _abrirModalPrenda(index: idx),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.delete_outline, size: 20, color: AppColors.mora),
+                    tooltip: 'Eliminar',
+                    onPressed: () {
+                      setState(() {
+                        _prendasIniciales.removeAt(idx);
+                      });
+                    },
+                    visualDensity: VisualDensity.compact,
                   ),
                 ],
-                selected: {_modalidad},
-                onSelectionChanged: (val) => setState(() => _modalidad = val.first),
               ),
-              const SizedBox(height: 20),
+            );
+          }),
+        ],
+      ],
+    );
+  }
 
-              // Tarjeta Resumen Proyectado con recálculo atenuado
-              AnimatedOpacity(
-                opacity: _calculandoResumen ? 0.5 : 1.0,
-                duration: const Duration(milliseconds: 150),
-                child: Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: AppColors.accentLight.withValues(alpha: 0.5),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: AppColors.accent.withValues(alpha: 0.3)),
-                  ),
+  Future<void> _abrirModalPrenda({int? index}) async {
+    final prendaExistente = index != null ? _prendasIniciales[index] : null;
+    final formDialogKey = GlobalKey<FormState>();
+
+    final descripcionCtrl = TextEditingController(text: prendaExistente?.descripcion ?? '');
+    final valorCtrl = TextEditingController(
+      text: prendaExistente?.valorEstimado != null
+          ? prendaExistente!.valorEstimado!.toBs().toStringAsFixed(0)
+          : '',
+    );
+    final notasCtrl = TextEditingController(text: prendaExistente?.notas ?? '');
+    TipoGarantiaFisica tipoSel = prendaExistente?.tipo ?? TipoGarantiaFisica.tarjetaDebito;
+    DateTime fechaRecepcion = prendaExistente?.fechaRecepcion ?? _fechaDesembolsoSeleccionada;
+    int mesRecepcionDeseado = fechaRecepcion.month;
+    int anioRecepcionDeseado = fechaRecepcion.year;
+
+    final resultado = await showModalBottomSheet<GarantiaFisicaInicialInput>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (modalCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setModalState) {
+            final esValido = descripcionCtrl.text.trim().isNotEmpty;
+
+            final now = DateTime.now();
+            final hoy = DateTime(now.year, now.month, now.day);
+            final esHoy = fechaRecepcion.year == hoy.year &&
+                fechaRecepcion.month == hoy.month &&
+                fechaRecepcion.day == hoy.day;
+            final diasAtras = hoy.difference(DateTime(fechaRecepcion.year, fechaRecepcion.month, fechaRecepcion.day)).inDays;
+
+            final limiteInferior = hoy.subtract(const Duration(days: 7));
+            final anio = anioRecepcionDeseado;
+            final mes = mesRecepcionDeseado;
+            final diasEnMesActual = CalculadorFechasCorte.diasEnMes(anio, mes);
+            final primerDiaMes = DateTime(anio, mes, 1);
+            final offsetPrimerDia = primerDiaMes.weekday - 1; // 0..6
+            const diasSemanaHeader = ['L', 'M', 'X', 'J', 'V', 'S', 'D'];
+            const mesesNombres = [
+              'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
+              'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'
+            ];
+            final nombreMes = '${mesesNombres[mes - 1]} $anio';
+
+            final primerDiaMesActual = DateTime(anio, mes, 1);
+            final primerDiaLimite = DateTime(limiteInferior.year, limiteInferior.month, 1);
+            final primerDiaHoy = DateTime(hoy.year, hoy.month, 1);
+            final puedeIrAtras = primerDiaMesActual.isAfter(primerDiaLimite);
+            final puedeIrAdelante = primerDiaMesActual.isBefore(primerDiaHoy);
+
+            return Padding(
+              padding: EdgeInsets.only(
+                left: 20,
+                right: 20,
+                top: 20,
+                bottom: MediaQuery.of(modalCtx).viewInsets.bottom + 20,
+              ),
+              child: Form(
+                key: formDialogKey,
+                child: SingleChildScrollView(
                   child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      Center(
+                        child: Container(
+                          width: 40,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: AppColors.border,
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
                       Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Text('Capital inicial:', style: TextStyle(color: AppColors.textSecondary)),
-                          Text(_capitalActual.formatBs(), style: const TextStyle(fontWeight: FontWeight.bold)),
+                          Container(
+                            padding: const EdgeInsets.all(8),
+                            decoration: const BoxDecoration(
+                              color: Color(0xFFFEF3C7),
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Icon(
+                              Icons.inventory_2_outlined,
+                              size: 20,
+                              color: Color(0xFFD97706),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Text(
+                            index == null ? 'Nueva Prenda' : 'Editar Prenda',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 17,
+                              color: AppColors.primaryDark,
+                            ),
+                          ),
                         ],
                       ),
-                      const SizedBox(height: 8),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            _aplicaProrrateoPrimerCorte
-                                ? 'Interés 1° corte (prorrateado):'
-                                : 'Interés ${_periodoTasa.etiqueta.toLowerCase()}:',
-                            style: const TextStyle(color: AppColors.textSecondary),
-                          ),
-                          Text(
-                            _interesPrimerCorte.formatBs(),
-                            style: const TextStyle(fontWeight: FontWeight.bold, color: AppColors.primary),
-                          ),
-                        ],
+                      const SizedBox(height: 16),
+                      _buildLabel('Tipo de Garantía'),
+                      DropdownButtonFormField<TipoGarantiaFisica>(
+                        value: tipoSel,
+                        isExpanded: true,
+                        decoration: _buildInputDecoration(
+                          hintText: 'Tipo',
+                          prefixIcon: Icons.category_outlined,
+                        ),
+                        items: TipoGarantiaFisica.values.map((t) {
+                          return DropdownMenuItem(value: t, child: Text(t.etiqueta));
+                        }).toList(),
+                        onChanged: (val) {
+                          if (val != null) {
+                            setModalState(() => tipoSel = val);
+                          }
+                        },
                       ),
-                      const Divider(height: 20),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text('Total al primer corte:',
-                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-                          Row(
-                            children: [
-                              if (_calculandoResumen)
-                                const Padding(
-                                  padding: EdgeInsets.only(right: 8),
-                                  child: SizedBox(
-                                    width: 14,
-                                    height: 14,
-                                    child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.primary),
-                                  ),
+                      const SizedBox(height: 14),
+                      _buildLabel('Descripción de la Prenda'),
+                      TextFormField(
+                        controller: descripcionCtrl,
+                        textCapitalization: TextCapitalization.sentences,
+                        autofocus: index == null,
+                        maxLength: 80,
+                        textInputAction: TextInputAction.next,
+                        onChanged: (_) => setModalState(() {}),
+                        decoration: _buildInputDecoration(
+                          hintText: 'Ej: Tarjeta de débito Banco Unión #5432, TV Samsung 43"',
+                          prefixIcon: Icons.description_outlined,
+                          esRequerido: true,
+                        ),
+                        validator: (val) {
+                          if (val == null || val.trim().isEmpty) {
+                            return 'Ingresá la descripción de la prenda';
+                          }
+                          return null;
+                        },
+                      ),
+                      const SizedBox(height: 14),
+                      _buildLabel('Valor Estimado (Bs)'),
+                      TextFormField(
+                        controller: valorCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        maxLength: 10,
+                        textInputAction: TextInputAction.next,
+                        onChanged: (_) => setModalState(() {}),
+                        inputFormatters: [
+                          FilteringTextInputFormatter.allow(RegExp(r'^\d*[\.,]?\d{0,2}')),
+                        ],
+                        decoration: _buildInputDecoration(
+                          hintText: 'Ej: 1500',
+                          prefixIcon: Icons.payments_outlined,
+                          prefixText: valorCtrl.text.isNotEmpty ? 'Bs  ' : null,
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      _buildLabel('Fecha de Recepción'),
+                      Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 320),
+                          child: Container(
+                            margin: const EdgeInsets.only(bottom: 4),
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: AppColors.divider),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        if (puedeIrAtras || puedeIrAdelante)
+                                          InkWell(
+                                            onTap: puedeIrAtras
+                                                ? () {
+                                                    setModalState(() {
+                                                      if (mesRecepcionDeseado == 1) {
+                                                        mesRecepcionDeseado = 12;
+                                                        anioRecepcionDeseado--;
+                                                      } else {
+                                                        mesRecepcionDeseado--;
+                                                      }
+                                                    });
+                                                  }
+                                                : null,
+                                            borderRadius: BorderRadius.circular(6),
+                                            child: Padding(
+                                              padding: const EdgeInsets.all(4),
+                                              child: Icon(
+                                                Icons.chevron_left,
+                                                size: 20,
+                                                color: puedeIrAtras ? AppColors.primary : Colors.grey.shade300,
+                                              ),
+                                            ),
+                                          ),
+                                        Text(
+                                          nombreMes,
+                                          style: const TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.bold,
+                                            color: AppColors.textPrimary,
+                                          ),
+                                        ),
+                                        if (puedeIrAtras || puedeIrAdelante)
+                                          InkWell(
+                                            onTap: puedeIrAdelante
+                                                ? () {
+                                                    setModalState(() {
+                                                      if (mesRecepcionDeseado == 12) {
+                                                        mesRecepcionDeseado = 1;
+                                                        anioRecepcionDeseado++;
+                                                      } else {
+                                                        mesRecepcionDeseado++;
+                                                      }
+                                                    });
+                                                  }
+                                                : null,
+                                            borderRadius: BorderRadius.circular(6),
+                                            child: Padding(
+                                              padding: const EdgeInsets.all(4),
+                                              child: Icon(
+                                                Icons.chevron_right,
+                                                size: 20,
+                                                color: puedeIrAdelante ? AppColors.primary : Colors.grey.shade300,
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                      decoration: BoxDecoration(
+                                        color: (esHoy ? AppColors.primary : const Color(0xFF0D9488)).withValues(alpha: 0.1),
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: Text(
+                                        esHoy
+                                            ? 'Hoy: Día ${hoy.day}'
+                                            : 'Hace $diasAtras ${diasAtras == 1 ? 'día' : 'días'}',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.bold,
+                                          color: esHoy ? AppColors.primary : const Color(0xFF0D9488),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              Text(
-                                (_capitalActual + _interesPrimerCorte).formatBs(),
-                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: AppColors.primaryDark),
+                                const SizedBox(height: 10),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    for (final d in diasSemanaHeader)
+                                      Expanded(
+                                        child: Center(
+                                          child: Text(
+                                            d,
+                                            style: const TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.bold,
+                                              color: AppColors.textMuted,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                                const Divider(height: 1),
+                                const SizedBox(height: 6),
+                                GridView.builder(
+                                  shrinkWrap: true,
+                                  physics: const NeverScrollableScrollPhysics(),
+                                  itemCount: offsetPrimerDia + diasEnMesActual,
+                                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                                    crossAxisCount: 7,
+                                    mainAxisSpacing: 4,
+                                    crossAxisSpacing: 4,
+                                    childAspectRatio: 1.0,
+                                  ),
+                                  itemBuilder: (ctx, index) {
+                                    if (index < offsetPrimerDia) {
+                                      return const SizedBox.shrink();
+                                    }
+
+                                    final diaNumero = index - offsetPrimerDia + 1;
+                                    final fechaDia = DateTime(anio, mes, diaNumero);
+                                    final esHabilitado = !fechaDia.isBefore(limiteInferior) && !fechaDia.isAfter(hoy);
+                                    final esDiaHoy = diaNumero == hoy.day && mes == hoy.month && anio == hoy.year;
+                                    final esSeleccionado = diaNumero == fechaRecepcion.day &&
+                                        mes == fechaRecepcion.month &&
+                                        anio == fechaRecepcion.year;
+
+                                    return InkWell(
+                                      onTap: esHabilitado
+                                          ? () {
+                                              setModalState(() {
+                                                fechaRecepcion = fechaDia;
+                                              });
+                                            }
+                                          : null,
+                                      borderRadius: BorderRadius.circular(6),
+                                      child: Container(
+                                        alignment: Alignment.center,
+                                        decoration: BoxDecoration(
+                                          color: esSeleccionado
+                                              ? AppColors.primary
+                                              : esDiaHoy
+                                                  ? AppColors.primary.withValues(alpha: 0.12)
+                                                  : esHabilitado
+                                                      ? AppColors.surfaceElevated.withValues(alpha: 0.3)
+                                                      : Colors.transparent,
+                                          borderRadius: BorderRadius.circular(6),
+                                          border: Border.all(
+                                            color: esSeleccionado
+                                                ? AppColors.primary
+                                                : esDiaHoy
+                                                    ? AppColors.primary
+                                                    : esHabilitado
+                                                        ? AppColors.divider
+                                                        : AppColors.divider.withValues(alpha: 0.25),
+                                            width: esSeleccionado || esDiaHoy ? 1.5 : 1.0,
+                                          ),
+                                        ),
+                                        child: Stack(
+                                          fit: StackFit.expand,
+                                          alignment: Alignment.center,
+                                          children: [
+                                            Center(
+                                              child: Text(
+                                                '$diaNumero',
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  fontWeight: esSeleccionado || esDiaHoy
+                                                      ? FontWeight.bold
+                                                      : esHabilitado
+                                                          ? FontWeight.w500
+                                                          : FontWeight.normal,
+                                                  color: esSeleccionado
+                                                      ? Colors.white
+                                                      : !esHabilitado
+                                                          ? AppColors.textMuted.withValues(alpha: 0.28)
+                                                          : esDiaHoy
+                                                              ? AppColors.primary
+                                                              : AppColors.textPrimary,
+                                                ),
+                                              ),
+                                            ),
+                                            if (esDiaHoy)
+                                              Positioned(
+                                                top: 3,
+                                                right: 3,
+                                                child: Container(
+                                                  width: 4.5,
+                                                  height: 4.5,
+                                                  decoration: BoxDecoration(
+                                                    shape: BoxShape.circle,
+                                                    color: esSeleccionado ? Colors.white : AppColors.primary,
+                                                  ),
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                        child: Row(
+                          children: [
+                            Icon(
+                              esHoy ? Icons.check_circle_outline : Icons.history_rounded,
+                              size: 14,
+                              color: esHoy ? AppColors.primary : const Color(0xFF0D9488),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                esHoy
+                                    ? 'Recibida hoy (Garantía ingresada en custodia)'
+                                    : 'Recibida el ${_formatearFechaCorta(fechaRecepcion)} (hace $diasAtras ${diasAtras == 1 ? 'día' : 'días'})',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: esHoy ? FontWeight.normal : FontWeight.w600,
+                                  color: esHoy ? AppColors.textSecondary : const Color(0xFF0D9488),
+                                ),
                               ),
-                            ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      _buildLabel('Observación o Nota'),
+                      TextFormField(
+                        controller: notasCtrl,
+                        maxLines: 2,
+                        maxLength: 100,
+                        textCapitalization: TextCapitalization.sentences,
+                        textInputAction: TextInputAction.done,
+                        decoration: _buildInputDecoration(
+                          hintText: 'Ej: Con clave anotada, guardada en caja fuerte',
+                          prefixIcon: Icons.notes_outlined,
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: () => Navigator.pop(modalCtx),
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(vertical: 14),
+                                side: const BorderSide(color: AppColors.border),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                              ),
+                              child: const Text('Cancelar', style: TextStyle(color: AppColors.textSecondary)),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: ElevatedButton(
+                              onPressed: esValido
+                                  ? () {
+                                      if (!formDialogKey.currentState!.validate()) return;
+                                      final desc = descripcionCtrl.text.trim();
+                                      Money? valor;
+                                      final valText = valorCtrl.text.trim();
+                                      if (valText.isNotEmpty) {
+                                        final parsed = double.tryParse(valText.replaceAll(',', '.'));
+                                        if (parsed != null && parsed > 0) {
+                                          valor = Money.fromBs(parsed);
+                                        }
+                                      }
+                                      final notaLimpia = notasCtrl.text.trim();
+                                      Navigator.pop(
+                                        modalCtx,
+                                        GarantiaFisicaInicialInput(
+                                          tipo: tipoSel,
+                                          descripcion: desc,
+                                          valorEstimado: valor,
+                                          notas: notaLimpia.isNotEmpty ? notaLimpia : null,
+                                          fechaRecepcion: fechaRecepcion,
+                                        ),
+                                      );
+                                    }
+                                  : null,
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: AppColors.primary,
+                                foregroundColor: Colors.white,
+                                disabledBackgroundColor: AppColors.primary.withValues(alpha: 0.3),
+                                disabledForegroundColor: Colors.white.withValues(alpha: 0.7),
+                                padding: const EdgeInsets.symmetric(vertical: 14),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                              ),
+                              child: Text(index == null ? 'Agregar' : 'Guardar'),
+                            ),
                           ),
                         ],
                       ),
@@ -972,21 +2665,164 @@ class _CrearPrestamoScreenState extends State<CrearPrestamoScreen> {
                   ),
                 ),
               ),
-              const SizedBox(height: 32),
+            );
+          },
+        );
+      },
+    );
 
-              ElevatedButton(
-                onPressed: _cargando ? null : _guardarPrestamo,
-                child: _cargando
-                    ? const SizedBox(
-                        height: 20,
-                        width: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                      )
-                    : const Text('Confirmar y Desembolsar'),
-              ),
-            ],
+    if (resultado != null) {
+      setState(() {
+        if (index == null) {
+          _prendasIniciales.add(resultado);
+        } else {
+          _prendasIniciales[index] = resultado;
+        }
+      });
+    }
+  }
+
+  Widget _buildAlertaCortesRetroactivos() {
+    final count = _cortesVencidosCount;
+    if (count == 0) return const SizedBox.shrink();
+
+    final montoEstimado = _interesRetroactivoEstimado;
+
+    return Container(
+      margin: const EdgeInsets.only(top: 16),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AppColors.advertencia.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.advertencia.withValues(alpha: 0.4)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.info_outline, color: AppColors.advertencia, size: 22),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Liquidación retroactiva pendiente ($count ${count == 1 ? 'corte vencido' : 'cortes vencidos'})',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13.5,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'El dinero fue entregado en el pasado y ya se cumplió el ciclo pactado. Al registrar el préstamo, se liquidará automáticamente un interés estimado de ${montoEstimado.formatBs()} en el libro contable.',
+                  style: const TextStyle(fontSize: 12, height: 1.35, color: AppColors.textSecondary),
+                ),
+              ],
+            ),
           ),
+        ],
+      ),
+    );
+  }
+
+  void _mostrarInfoMesesCortos() {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Row(
+          children: [
+            Icon(Icons.info_outline, color: AppColors.primary, size: 24),
+            SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Ajuste en meses cortos',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
         ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            RichText(
+              text: const TextSpan(
+                style: TextStyle(fontSize: 13.5, color: AppColors.textPrimary, height: 1.45),
+                children: [
+                  TextSpan(
+                    text: 'Tope automático: ',
+                    style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.primaryDark),
+                  ),
+                  TextSpan(
+                    text: 'Si un mes no cuenta con el día pactado (como el 29, 30 o 31 en febrero), el corte se efectúa el último día real de ese mes (28 o 29).\n\n',
+                  ),
+                  TextSpan(
+                    text: 'Sin descalibración: ',
+                    style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.primaryDark),
+                  ),
+                  TextSpan(
+                    text: 'Al mes siguiente, el sistema retoma automáticamente el día pactado original sin alterar el cronograma del préstamo.',
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Entendido', style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTarjetaExplicativaCorte({
+    required IconData icono,
+    required String texto,
+    VoidCallback? onInfoTap,
+    String? tooltipInfo,
+  }) {
+    return Container(
+      margin: const EdgeInsets.only(top: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Row(
+        children: [
+          Icon(icono, size: 18, color: AppColors.primary),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              texto,
+              style: const TextStyle(fontSize: 12.5, color: AppColors.textSecondary, fontWeight: FontWeight.w500),
+            ),
+          ),
+          if (onInfoTap != null) ...[
+            const SizedBox(width: 6),
+            Tooltip(
+              message: tooltipInfo ?? 'Información sobre meses con menos días',
+              child: InkWell(
+                onTap: onInfoTap,
+                borderRadius: BorderRadius.circular(16),
+                child: Padding(
+                  padding: const EdgeInsets.all(4),
+                  child: Icon(
+                    Icons.info_outline,
+                    size: 18,
+                    color: AppColors.primary.withValues(alpha: 0.8),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -994,180 +2830,187 @@ class _CrearPrestamoScreenState extends State<CrearPrestamoScreen> {
   Widget _buildConfiguracionCorte() {
     switch (_periodoTasa) {
       case PeriodoTasa.diario:
-        return Container(
-          margin: const EdgeInsets.only(bottom: 12),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: AppColors.divider),
-          ),
-          child: const Row(
-            children: [
-              Icon(Icons.event_available_outlined, size: 18, color: AppColors.primary),
-              SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'Corte de interés diario: se genera automáticamente cada 24 horas transcurridas.',
-                  style: TextStyle(fontSize: 12.5, color: AppColors.textSecondary),
-                ),
-              ),
-            ],
-          ),
+        return _buildTarjetaExplicativaCorte(
+          icono: Icons.event_available_outlined,
+          texto: 'Corte de interés diario: se genera automáticamente cada 24 horas transcurridas.',
         );
 
       case PeriodoTasa.semanal:
         const dias = ['L', 'M', 'X', 'J', 'V', 'S', 'D'];
+        const diasCompletos = ['lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'domingo'];
         final hoyDiaSemana = DateTime.now().weekday; // 1 = Lunes .. 7 = Domingo
+        final nombreDia = diasCompletos[_diaSemanaDeseado - 1];
 
-        return Container(
-          margin: const EdgeInsets.only(bottom: 12),
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: AppColors.divider),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: AppColors.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Row(
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Icon(Icons.event_repeat, size: 16, color: AppColors.primary),
-                      SizedBox(width: 6),
+                      const Row(
+                        children: [
+                          Icon(Icons.event_repeat, size: 16, color: AppColors.primary),
+                          SizedBox(width: 6),
+                          Text(
+                            'Día de corte semanal:',
+                            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.textSecondary),
+                          ),
+                        ],
+                      ),
                       Text(
-                        'Día de corte de interés semanal:',
-                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.textSecondary),
+                        _diaSemanaDeseado == hoyDiaSemana
+                            ? 'Hoy (${dias[_diaSemanaDeseado - 1]})'
+                            : dias[_diaSemanaDeseado - 1],
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppColors.primary),
                       ),
                     ],
                   ),
-                  Text(
-                    _diaSemanaDeseado == hoyDiaSemana
-                        ? 'Hoy (${dias[_diaSemanaDeseado - 1]})'
-                        : dias[_diaSemanaDeseado - 1],
-                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppColors.primary),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (int i = 1; i <= 7; i++)
+                        Builder(builder: (_) {
+                          final esSeleccionado = _diaSemanaDeseado == i;
+                          final esHoy = i == hoyDiaSemana;
+
+                          return InkWell(
+                            onTap: () {
+                              setState(() => _diaSemanaDeseado = i);
+                              _onValoresCambiados();
+                            },
+                            borderRadius: BorderRadius.circular(10),
+                            child: Container(
+                              width: 40,
+                              height: 44,
+                              decoration: BoxDecoration(
+                                color: esSeleccionado
+                                    ? AppColors.primary
+                                    : esHoy
+                                        ? AppColors.primary.withValues(alpha: 0.12)
+                                        : AppColors.surfaceElevated.withValues(alpha: 0.5),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: esSeleccionado
+                                      ? AppColors.primary
+                                      : esHoy
+                                          ? AppColors.primary
+                                          : AppColors.border,
+                                  width: esSeleccionado || esHoy ? 1.5 : 1.0,
+                                ),
+                              ),
+                              child: Stack(
+                                alignment: Alignment.center,
+                                children: [
+                                  Center(
+                                    child: Text(
+                                      dias[i - 1],
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.bold,
+                                        color: esSeleccionado
+                                            ? Colors.white
+                                            : esHoy
+                                                ? AppColors.primary
+                                                : AppColors.textPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                  if (esHoy)
+                                    Positioned(
+                                      top: 4,
+                                      right: 4,
+                                      child: Container(
+                                        width: 5,
+                                        height: 5,
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: esSeleccionado ? Colors.white : AppColors.primary,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          );
+                        }),
+                    ],
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (int i = 1; i <= 7; i++)
-                    Builder(builder: (_) {
-                      final esSeleccionado = _diaSemanaDeseado == i;
-                      final esHoy = i == hoyDiaSemana;
-
-                      return InkWell(
-                        onTap: () {
-                          setState(() => _diaSemanaDeseado = i);
-                          _onValoresCambiados();
-                        },
-                        borderRadius: BorderRadius.circular(10),
-                        child: Container(
-                          width: 40,
-                          height: 44,
-                          decoration: BoxDecoration(
-                            color: esSeleccionado
-                                ? AppColors.primary
-                                : esHoy
-                                    ? AppColors.primary.withValues(alpha: 0.12)
-                                    : AppColors.surfaceElevated.withValues(alpha: 0.5),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: esSeleccionado
-                                  ? AppColors.primary
-                                  : esHoy
-                                      ? AppColors.primary
-                                      : AppColors.divider,
-                              width: esSeleccionado || esHoy ? 1.5 : 1.0,
-                            ),
-                          ),
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Text(
-                                dias[i - 1],
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.bold,
-                                  color: esSeleccionado
-                                      ? Colors.white
-                                      : esHoy
-                                          ? AppColors.primary
-                                          : AppColors.textPrimary,
-                                ),
-                              ),
-                              if (esHoy)
-                                Container(
-                                  margin: const EdgeInsets.only(top: 2),
-                                  width: 4,
-                                  height: 4,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: esSeleccionado ? Colors.white : AppColors.primary,
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      );
-                    }),
-                ],
-              ),
-            ],
-          ),
+            ),
+            _buildTarjetaExplicativaCorte(
+              icono: Icons.event_repeat,
+              texto: 'Corte semanal: se generará automáticamente todos los $nombreDia.',
+            ),
+          ],
         );
 
       case PeriodoTasa.quincenal:
-        return Container(
-          margin: const EdgeInsets.only(bottom: 12),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: AppColors.divider),
-          ),
-          child: const Row(
-            children: [
-              Icon(Icons.event_available_outlined, size: 18, color: AppColors.primary),
-              SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'Esquema quincenal fijo: Los cortes de interés se generarán los días 15 y fin de mes.',
-                  style: TextStyle(fontSize: 12.5, color: AppColors.textSecondary),
-                ),
-              ),
-            ],
-          ),
+        return _buildTarjetaExplicativaCorte(
+          icono: Icons.event_available_outlined,
+          texto: 'Esquema quincenal fijo: los cortes de interés se generarán los días 15 y fin de mes.',
         );
 
       case PeriodoTasa.mensual:
-        return _buildCalendarioInteractivo(
-          anio: DateTime.now().year,
-          mes: DateTime.now().month,
-          diaSeleccionado: _diaMesDeseado,
-          onDiaSelected: (d) {
-            setState(() => _diaMesDeseado = d);
-            _onValoresCambiados();
-          },
-          permitirNavegarMeses: false,
+        final textoDia = _diaMesDeseado == 31 ? 'cada fin de mes' : 'el día $_diaMesDeseado de cada mes';
+        return Column(
+          children: [
+            _buildCalendarioInteractivo(
+              anio: DateTime.now().year,
+              mes: DateTime.now().month,
+              diaSeleccionado: _diaMesDeseado,
+              onDiaSelected: (d) {
+                setState(() => _diaMesDeseado = d);
+                _onValoresCambiados();
+              },
+              permitirNavegarMeses: false,
+            ),
+            _buildTarjetaExplicativaCorte(
+              icono: Icons.calendar_month_outlined,
+              texto: 'Corte mensual: se generará automáticamente $textoDia.',
+              onInfoTap: _mostrarInfoMesesCortos,
+              tooltipInfo: '¿Qué ocurre en meses con menos días?',
+            ),
+          ],
         );
 
       case PeriodoTasa.anual:
-        return _buildCalendarioInteractivo(
-          anio: DateTime.now().year,
-          mes: _mesAnualDeseado,
-          diaSeleccionado: _diaMesDeseado,
-          onDiaSelected: (d) {
-            setState(() => _diaMesDeseado = d);
-            _onValoresCambiados();
-          },
-          permitirNavegarMeses: true,
+        const mesesNombres = [
+          'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
+          'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'
+        ];
+        final mesNom = mesesNombres[_mesAnualDeseado - 1];
+        return Column(
+          children: [
+            _buildCalendarioInteractivo(
+              anio: DateTime.now().year,
+              mes: _mesAnualDeseado,
+              diaSeleccionado: _diaMesDeseado,
+              onDiaSelected: (d) {
+                setState(() => _diaMesDeseado = d);
+                _onValoresCambiados();
+              },
+              permitirNavegarMeses: true,
+            ),
+            _buildTarjetaExplicativaCorte(
+              icono: Icons.event_note_outlined,
+              texto: 'Corte anual: se generará automáticamente cada $_diaMesDeseado de $mesNom.',
+              onInfoTap: _mostrarInfoMesesCortos,
+              tooltipInfo: '¿Qué ocurre en años no bisiestos?',
+            ),
+          ],
         );
     }
   }
@@ -1354,28 +3197,32 @@ class _CrearPrestamoScreenState extends State<CrearPrestamoScreen> {
                         ),
                       ),
                       child: Stack(
+                        fit: StackFit.expand,
                         alignment: Alignment.center,
                         children: [
-                          Text(
-                            '$diaNumero',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: esSeleccionado || esHoy ? FontWeight.bold : FontWeight.w500,
-                              color: esSeleccionado
-                                  ? Colors.white
-                                  : esDiaFaltante
-                                      ? AppColors.textMuted.withValues(alpha: 0.5)
-                                      : esHoy
-                                          ? AppColors.primary
-                                          : AppColors.textPrimary,
+                          Center(
+                            child: Text(
+                              '$diaNumero',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: esSeleccionado || esHoy ? FontWeight.bold : FontWeight.w500,
+                                color: esSeleccionado
+                                    ? Colors.white
+                                    : esDiaFaltante
+                                        ? AppColors.textMuted.withValues(alpha: 0.5)
+                                        : esHoy
+                                            ? AppColors.primary
+                                            : AppColors.textPrimary,
+                              ),
                             ),
                           ),
                           if (esHoy)
                             Positioned(
-                              bottom: 2,
+                              top: 3,
+                              right: 3,
                               child: Container(
-                                width: 3,
-                                height: 3,
+                                width: 4.5,
+                                height: 4.5,
                                 decoration: BoxDecoration(
                                   shape: BoxShape.circle,
                                   color: esSeleccionado ? Colors.white : AppColors.primary,
@@ -1394,98 +3241,90 @@ class _CrearPrestamoScreenState extends State<CrearPrestamoScreen> {
       ),
     );
   }
+}
 
-  Widget _buildCronogramaProyectado() {
-    return Container(
-      margin: const EdgeInsets.only(top: 0),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.divider),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Row(
-            children: [
-              Icon(Icons.event_note, size: 18, color: AppColors.primary),
-              SizedBox(width: 8),
-              Text(
-                'Cronograma Proyectado de Cortes',
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 14,
-                  color: AppColors.textPrimary,
+class _BotonChipRapido extends StatefulWidget {
+  final String texto;
+  final double valor;
+  final VoidCallback onTap;
+
+  const _BotonChipRapido({
+    required this.texto,
+    required this.valor,
+    required this.onTap,
+  });
+
+  @override
+  State<_BotonChipRapido> createState() => _BotonChipRapidoState();
+}
+
+class _BotonChipRapidoState extends State<_BotonChipRapido> with SingleTickerProviderStateMixin {
+  late AnimationController _animCtrl;
+  late Animation<double> _scaleAnimation;
+
+  @override
+  void initState() {
+    super.initState();
+    _animCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 90),
+      reverseDuration: const Duration(milliseconds: 140),
+    );
+    _scaleAnimation = Tween<double>(begin: 1.0, end: 0.90).animate(
+      CurvedAnimation(parent: _animCtrl, curve: Curves.easeInOut),
+    );
+  }
+
+  @override
+  void dispose() {
+    _animCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _handleTap() async {
+    HapticFeedback.selectionClick();
+    await _animCtrl.forward();
+    if (mounted) {
+      await _animCtrl.reverse();
+    }
+    widget.onTap();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ScaleTransition(
+      scale: _scaleAnimation,
+      child: Material(
+        color: AppColors.primaryContainer.withValues(alpha: 0.35),
+        borderRadius: BorderRadius.circular(20),
+        child: InkWell(
+          onTap: _handleTap,
+          borderRadius: BorderRadius.circular(20),
+          splashColor: AppColors.primary.withValues(alpha: 0.2),
+          highlightColor: AppColors.primary.withValues(alpha: 0.1),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: AppColors.primary.withValues(alpha: 0.25)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.add, size: 14, color: AppColors.primary),
+                const SizedBox(width: 4),
+                Text(
+                  widget.texto,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                    color: AppColors.primaryDark,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-          const SizedBox(height: 12),
-          for (int i = 0; i < _proximosCortes.length; i++) ...[
-            Builder(builder: (_) {
-              final fecha = _proximosCortes[i];
-              final esPrimero = i == 0;
-              final montoInteres = esPrimero ? _interesPrimerCorte : _interesProyectado;
-              final esProrrateadoEnPrimerCorte = esPrimero && _aplicaProrrateoPrimerCorte;
-
-              return Padding(
-                padding: EdgeInsets.only(bottom: i < _proximosCortes.length - 1 ? 10 : 0),
-                child: Row(
-                  children: [
-                    CircleAvatar(
-                      radius: 12,
-                      backgroundColor: esPrimero ? AppColors.primary : Colors.grey.shade200,
-                      child: Text(
-                        '${i + 1}',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
-                          color: esPrimero ? Colors.white : AppColors.textSecondary,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            _formatearFechaCorta(fecha),
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: esPrimero ? FontWeight.bold : FontWeight.w500,
-                              color: AppColors.textPrimary,
-                            ),
-                          ),
-                          if (esPrimero)
-                            Text(
-                              esProrrateadoEnPrimerCorte
-                                  ? 'Primer corte en $_diasHastaPrimerCorte días (prorrateado)'
-                                  : 'Primer corte en $_diasHastaPrimerCorte días',
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: esProrrateadoEnPrimerCorte ? AppColors.primary : AppColors.textSecondary,
-                                fontWeight: esProrrateadoEnPrimerCorte ? FontWeight.w600 : FontWeight.normal,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    Text(
-                      montoInteres.formatBs(),
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.bold,
-                        color: esPrimero ? AppColors.primaryDark : AppColors.textPrimary,
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            }),
-          ],
-        ],
+        ),
       ),
     );
   }
@@ -1755,6 +3594,322 @@ class _ModalSelectorClienteState extends State<_ModalSelectorCliente> {
                     },
                   ),
                 ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ResultadoSelectorGarante {
+  final Cliente? cliente;
+  final bool esSinGarante;
+
+  const _ResultadoSelectorGarante({
+    this.cliente,
+    this.esSinGarante = false,
+  });
+}
+
+class _ModalSelectorGarante extends StatefulWidget {
+  final List<Cliente> clientes;
+  final Cliente? garanteActual;
+
+  const _ModalSelectorGarante({
+    required this.clientes,
+    required this.garanteActual,
+  });
+
+  @override
+  State<_ModalSelectorGarante> createState() => _ModalSelectorGaranteState();
+}
+
+class _ModalSelectorGaranteState extends State<_ModalSelectorGarante> {
+  final _searchCtrl = TextEditingController();
+  String _filtro = '';
+  bool _buscando = false;
+  Timer? _debounceTimer;
+
+  @override
+  void dispose() {
+    _debounceTimer?.cancel();
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  void _onSearchChanged(String val) {
+    _debounceTimer?.cancel();
+    final queryLimpia = val.trim().toLowerCase();
+
+    if (queryLimpia.isEmpty) {
+      setState(() {
+        _filtro = '';
+        _buscando = false;
+      });
+      return;
+    }
+
+    setState(() => _buscando = true);
+    _debounceTimer = Timer(const Duration(milliseconds: 200), () {
+      if (mounted) {
+        setState(() {
+          _filtro = queryLimpia;
+          _buscando = false;
+        });
+      }
+    });
+  }
+
+  List<Cliente> get _clientesFiltrados {
+    if (_filtro.isEmpty) return widget.clientes;
+    return widget.clientes.where((c) {
+      final matchNombre = c.nombreCompleto.toLowerCase().contains(_filtro);
+      final matchTelefono = c.telefonoPrincipal.contains(_filtro);
+      final matchAlias = c.alias?.toLowerCase().contains(_filtro) ?? false;
+      final matchCi = c.ci?.toLowerCase().contains(_filtro) ?? false;
+      return matchNombre || matchTelefono || matchAlias || matchCi;
+    }).toList();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final filtrados = _clientesFiltrados;
+    final esSinGaranteSeleccionado = widget.garanteActual == null;
+
+    return Container(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.of(context).size.height * 0.8,
+      ),
+      padding: EdgeInsets.only(
+        top: 16,
+        left: 20,
+        right: 20,
+        bottom: MediaQuery.of(context).viewInsets.bottom + 20,
+      ),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // Drag handle
+          Center(
+            child: Container(
+              width: 40,
+              height: 4,
+              decoration: BoxDecoration(
+                color: Colors.grey.shade300,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          const Row(
+            children: [
+              Icon(Icons.shield_outlined, color: Color(0xFFD97706), size: 22),
+              SizedBox(width: 8),
+              Text(
+                'Seleccionar Garante',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: AppColors.primaryDark,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          // Buscador
+          TextField(
+            controller: _searchCtrl,
+            onChanged: _onSearchChanged,
+            decoration: InputDecoration(
+              hintText: 'Buscar garante por nombre, alias o teléfono...',
+              hintStyle: TextStyle(
+                color: AppColors.textMuted.withValues(alpha: 0.65),
+                fontSize: 13.5,
+              ),
+              prefixIcon: const Icon(Icons.search, size: 20, color: AppColors.primary),
+              suffixIcon: _searchCtrl.text.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(Icons.clear, size: 18, color: AppColors.textSecondary),
+                      onPressed: () {
+                        _searchCtrl.clear();
+                        _onSearchChanged('');
+                      },
+                    )
+                  : null,
+              filled: true,
+              fillColor: AppColors.surfaceSubtle,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: AppColors.border),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: AppColors.border),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: AppColors.primary, width: 1.8),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          // Lista de opciones
+          Expanded(
+            child: _buscando
+                ? const Center(
+                    child: CircularProgressIndicator(color: AppColors.primary, strokeWidth: 2),
+                  )
+                : ListView.separated(
+                    itemCount: 1 + filtrados.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 8),
+                    itemBuilder: (ctx, i) {
+                      if (i == 0) {
+                        // Opción "Sin Garante"
+                        return InkWell(
+                          onTap: () => Navigator.pop(
+                            context,
+                            const _ResultadoSelectorGarante(esSinGarante: true),
+                          ),
+                          borderRadius: BorderRadius.circular(12),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: esSinGaranteSeleccionado
+                                  ? AppColors.primary.withValues(alpha: 0.06)
+                                  : Colors.white,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: esSinGaranteSeleccionado
+                                    ? AppColors.primary
+                                    : AppColors.divider,
+                                width: esSinGaranteSeleccionado ? 1.5 : 1.0,
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                CircleAvatar(
+                                  radius: 20,
+                                  backgroundColor: esSinGaranteSeleccionado
+                                      ? AppColors.primary
+                                      : Colors.grey.shade100,
+                                  child: Icon(
+                                    Icons.person_off_outlined,
+                                    color: esSinGaranteSeleccionado ? Colors.white : Colors.grey,
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                const Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'Sin garante',
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 14.5,
+                                        ),
+                                      ),
+                                      Text(
+                                        'Préstamo respaldado únicamente por el deudor',
+                                        style: TextStyle(
+                                          color: AppColors.textSecondary,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                if (esSinGaranteSeleccionado)
+                                  const Icon(Icons.check_circle, color: AppColors.primary),
+                              ],
+                            ),
+                          ),
+                        );
+                      }
+
+                      final c = filtrados[i - 1];
+                      final esSeleccionado = c.id == widget.garanteActual?.id;
+
+                      return InkWell(
+                        onTap: () => Navigator.pop(
+                          context,
+                          _ResultadoSelectorGarante(cliente: c),
+                        ),
+                        borderRadius: BorderRadius.circular(12),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: esSeleccionado
+                                ? AppColors.primary.withValues(alpha: 0.06)
+                                : Colors.white,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: esSeleccionado
+                                  ? AppColors.primary
+                                  : AppColors.divider,
+                              width: esSeleccionado ? 1.5 : 1.0,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              CircleAvatar(
+                                radius: 20,
+                                backgroundColor: esSeleccionado
+                                    ? AppColors.primary
+                                    : AppColors.primary.withValues(alpha: 0.1),
+                                child: Text(
+                                  c.nombre[0].toUpperCase(),
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 16,
+                                    color: esSeleccionado ? Colors.white : AppColors.primary,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      c.nombreCompleto,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 15,
+                                      ),
+                                    ),
+                                    if (c.alias != null && c.alias!.isNotEmpty)
+                                      Text(
+                                        '"${c.alias}"',
+                                        style: const TextStyle(
+                                          color: AppColors.primary,
+                                          fontWeight: FontWeight.w500,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    Text(
+                                      'WhatsApp: ${c.telefonoPrincipal}',
+                                      style: const TextStyle(
+                                        color: AppColors.textSecondary,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (esSeleccionado)
+                                const Icon(Icons.check_circle, color: AppColors.primary),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
           ),
         ],
       ),

@@ -5,8 +5,10 @@ enum TipoMovimiento {
   pago('Pago'),
   condonacion('Condonación'),
   reestructuracion('Reestructuración'),
+  capitalizacion('Capitalización'),
   congelacion('Congelación'),
-  descongelacion('Descongelación');
+  descongelacion('Descongelación'),
+  ajuste('Ajuste');
 
   final String etiqueta;
   const TipoMovimiento(this.etiqueta);
