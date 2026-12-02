@@ -315,14 +315,35 @@ class _CrearPrestamoScreenState extends State<CrearPrestamoScreen> {
   }
 
   int get _diasHastaPrimerCorte {
-    final diff = _primerCorte.difference(_fechaDesembolso).inDays;
+    final fDesembolso = DateTime(
+      _fechaDesembolso.year,
+      _fechaDesembolso.month,
+      _fechaDesembolso.day,
+    );
+    final fPrimerCorte = DateTime(
+      _primerCorte.year,
+      _primerCorte.month,
+      _primerCorte.day,
+    );
+    final diff = fPrimerCorte.difference(fDesembolso).inDays;
     return diff <= 0 ? 1 : diff;
+  }
+
+  bool get _esCicloCompletoPrimerCorte {
+    return CalculadorFechasCorte.esCicloCompleto(
+      fechaInicio: _fechaDesembolso,
+      fechaCorte: _primerCorte,
+      periodo: _periodoTasa,
+      diaSemanaDeseado: _diaSemanaDeseado,
+      diaMesDeseado: _diaMesDeseado,
+      mesAnualDeseado: _mesAnualDeseado,
+    );
   }
 
   bool get _aplicaProrrateoPrimerCorte {
     return _periodoTasa != PeriodoTasa.diario &&
         _prorratearInteres &&
-        _diasHastaPrimerCorte < _periodoTasa.diasReferencia;
+        !_esCicloCompletoPrimerCorte;
   }
 
   Money get _interesPrimerCorte {
@@ -437,7 +458,30 @@ class _CrearPrestamoScreenState extends State<CrearPrestamoScreen> {
     return Scaffold(
       backgroundColor: AppColors.surfaceSubtle,
       appBar: AppBar(
-        title: const Text('Nuevo Préstamo'),
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        flexibleSpace: Container(
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              colors: [AppColors.primaryDark, AppColors.primary],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+          ),
+        ),
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
+          tooltip: null,
+          hoverColor: Colors.transparent,
+          focusColor: Colors.transparent,
+          splashColor: Colors.white24,
+          highlightColor: Colors.white12,
+          onPressed: () => Navigator.of(context).maybePop(),
+        ),
+        title: const Text(
+          'Nuevo Préstamo',
+          style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white),
+        ),
         centerTitle: true,
       ),
       body: SafeArea(
@@ -609,6 +653,10 @@ class _CrearPrestamoScreenState extends State<CrearPrestamoScreen> {
                   InkWell(
                     onTap: _abrirSelectorCliente,
                     borderRadius: BorderRadius.circular(14),
+                    hoverColor: Colors.transparent,
+                    focusColor: Colors.transparent,
+                    splashColor: AppColors.primary.withValues(alpha: 0.15),
+                    highlightColor: AppColors.primary.withValues(alpha: 0.08),
                     child: Container(
                       padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
@@ -960,6 +1008,10 @@ class _CrearPrestamoScreenState extends State<CrearPrestamoScreen> {
               child: InkWell(
                 onTap: _toggleOpcionesAvanzadas,
                 borderRadius: BorderRadius.circular(20),
+                hoverColor: Colors.transparent,
+                focusColor: Colors.transparent,
+                splashColor: AppColors.primary.withValues(alpha: 0.15),
+                highlightColor: AppColors.primary.withValues(alpha: 0.08),
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                   decoration: BoxDecoration(
@@ -1054,62 +1106,88 @@ class _CrearPrestamoScreenState extends State<CrearPrestamoScreen> {
   Widget _buildBarraFlotanteDesembolso() {
     final valido = _formularioValido;
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: SizedBox(
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: SizedBox(
         width: double.infinity,
         height: 52,
-        child: ElevatedButton(
-          onPressed: (_cargando || !valido) ? null : _guardarPrestamo,
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppColors.primary,
-            disabledBackgroundColor: const Color(0xFF859F91),
-            foregroundColor: Colors.white,
-            disabledForegroundColor: Colors.white.withValues(alpha: 0.92),
-            elevation: valido ? 6 : 2,
-            shadowColor: valido
-                ? AppColors.primary.withValues(alpha: 0.35)
-                : Colors.black.withValues(alpha: 0.08),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            boxShadow: (valido && !_cargando)
+                ? [
+                    BoxShadow(
+                      color: AppColors.primary.withValues(alpha: 0.38),
+                      blurRadius: 12,
+                      offset: const Offset(0, 4),
+                    ),
+                  ]
+                : [],
           ),
-          child: _cargando
-              ? const Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    SizedBox(
-                      height: 20,
-                      width: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                    ),
-                    SizedBox(width: 12),
-                    Text(
-                      'Desembolsando...',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                    ),
-                  ],
-                )
-              : Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      valido ? Icons.check_circle_outline : Icons.lock_outline,
-                      size: 20,
-                      color: Colors.white,
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      _mensajeBotonFlotante,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 15,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ],
+          child: Material(
+            color: (_cargando || !valido) ? const Color(0xFF859F91) : AppColors.primary,
+            borderRadius: BorderRadius.circular(16),
+            child: InkWell(
+              onTap: (_cargando || !valido) ? null : _guardarPrestamo,
+              borderRadius: BorderRadius.circular(16),
+              hoverColor: Colors.transparent,
+              focusColor: Colors.transparent,
+              splashColor: Colors.white24,
+              highlightColor: Colors.white12,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Center(
+                  child: _cargando
+                      ? const Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            SizedBox(
+                              height: 20,
+                              width: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                            ),
+                            SizedBox(width: 12),
+                            Text(
+                              'Desembolsando...',
+                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Colors.white),
+                            ),
+                          ],
+                        )
+                      : Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              valido ? Icons.check_circle_outline : Icons.lock_outline,
+                              size: 20,
+                              color: Colors.white,
+                            ),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                _mensajeBotonFlotante,
+                                textAlign: TextAlign.center,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 13.5,
+                                  color: Colors.white,
+                                  height: 1.15,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                 ),
+              ),
+            ),
+          ),
         ),
       ),
-    );
+    ),
+  );
   }
 
   void _mostrarDialogoProrrateo() {
@@ -1385,6 +1463,10 @@ class _CrearPrestamoScreenState extends State<CrearPrestamoScreen> {
                   child: InkWell(
                     onTap: _mostrarDialogoProrrateo,
                     borderRadius: BorderRadius.circular(16),
+                    hoverColor: Colors.transparent,
+                    focusColor: Colors.transparent,
+                    splashColor: AppColors.primary.withValues(alpha: 0.15),
+                    highlightColor: AppColors.primary.withValues(alpha: 0.08),
                     child: const Padding(
                       padding: EdgeInsets.all(4),
                       child: Icon(Icons.info_outline, size: 18, color: AppColors.primary),
@@ -1407,8 +1489,82 @@ class _CrearPrestamoScreenState extends State<CrearPrestamoScreen> {
     );
   }
 
+  Widget _buildMitadToggle({
+    required String label,
+    required IconData icono,
+    required bool esIzquierda,
+    required bool seleccionado,
+    required VoidCallback onTap,
+  }) {
+    final BorderRadius borderRadius = esIzquierda
+        ? const BorderRadius.horizontal(left: Radius.circular(12))
+        : const BorderRadius.horizontal(right: Radius.circular(12));
+
+    final BoxBorder border;
+    if (seleccionado) {
+      border = Border.all(color: AppColors.primary, width: 1.5);
+    } else {
+      if (esIzquierda) {
+        border = const Border(
+          top: BorderSide(color: AppColors.border, width: 1.0),
+          bottom: BorderSide(color: AppColors.border, width: 1.0),
+          left: BorderSide(color: AppColors.border, width: 1.0),
+        );
+      } else {
+        border = const Border(
+          top: BorderSide(color: AppColors.border, width: 1.0),
+          bottom: BorderSide(color: AppColors.border, width: 1.0),
+          right: BorderSide(color: AppColors.border, width: 1.0),
+        );
+      }
+    }
+
+    final Color bgColor = seleccionado
+        ? AppColors.primaryContainer.withValues(alpha: 0.45)
+        : Colors.white;
+    final Color textColor = seleccionado ? AppColors.primaryDark : AppColors.textSecondary;
+    final Color iconColor = seleccionado ? AppColors.primary : AppColors.textSecondary;
+
+    return Material(
+      color: bgColor,
+      borderRadius: borderRadius,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: borderRadius,
+        hoverColor: Colors.transparent,
+        focusColor: Colors.transparent,
+        splashColor: AppColors.primary.withValues(alpha: 0.15),
+        highlightColor: AppColors.primary.withValues(alpha: 0.08),
+        child: Container(
+          height: 42,
+          decoration: BoxDecoration(
+            borderRadius: borderRadius,
+            border: border,
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icono, size: 17, color: iconColor),
+              const SizedBox(width: 8),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: seleccionado ? FontWeight.bold : FontWeight.w500,
+                  color: textColor,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   /// Selector de modalidad simple vs compuesto con diálogo pedagógico
   Widget _buildSelectorModalidad() {
+    final bool esSimple = _modalidad == TipoModalidadInteres.simple;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1428,6 +1584,10 @@ class _CrearPrestamoScreenState extends State<CrearPrestamoScreen> {
               child: InkWell(
                 onTap: _mostrarDialogoModalidad,
                 borderRadius: BorderRadius.circular(16),
+                hoverColor: Colors.transparent,
+                focusColor: Colors.transparent,
+                splashColor: AppColors.primary.withValues(alpha: 0.15),
+                highlightColor: AppColors.primary.withValues(alpha: 0.08),
                 child: const Padding(
                   padding: EdgeInsets.all(4),
                   child: Icon(Icons.info_outline, size: 18, color: AppColors.primary),
@@ -1437,26 +1597,71 @@ class _CrearPrestamoScreenState extends State<CrearPrestamoScreen> {
           ],
         ),
         const SizedBox(height: 8),
-        SegmentedButton<TipoModalidadInteres>(
-          style: SegmentedButton.styleFrom(
-            selectedBackgroundColor: AppColors.primary.withValues(alpha: 0.15),
-            selectedForegroundColor: AppColors.primaryDark,
-            foregroundColor: AppColors.textSecondary,
+        SizedBox(
+          height: 42,
+          child: Row(
+            children: [
+              Expanded(
+                child: _buildMitadToggle(
+                  label: 'Interés Simple',
+                  icono: Icons.show_chart_rounded,
+                  esIzquierda: true,
+                  seleccionado: esSimple,
+                  onTap: () {
+                    if (!esSimple) {
+                      setState(() => _modalidad = TipoModalidadInteres.simple);
+                      _onValoresCambiados();
+                    }
+                  },
+                ),
+              ),
+              Expanded(
+                child: _buildMitadToggle(
+                  label: 'Compuesto',
+                  icono: Icons.stacked_line_chart_rounded,
+                  esIzquierda: false,
+                  seleccionado: !esSimple,
+                  onTap: () {
+                    if (esSimple) {
+                      setState(() => _modalidad = TipoModalidadInteres.compuesto);
+                      _onValoresCambiados();
+                    }
+                  },
+                ),
+              ),
+            ],
           ),
-          segments: const [
-            ButtonSegment(
-              value: TipoModalidadInteres.simple,
-              label: Text('Interés Simple'),
-              icon: Icon(Icons.show_chart),
-            ),
-            ButtonSegment(
-              value: TipoModalidadInteres.compuesto,
-              label: Text('Compuesto'),
-              icon: Icon(Icons.stacked_line_chart),
-            ),
-          ],
-          selected: {_modalidad},
-          onSelectionChanged: (val) => setState(() => _modalidad = val.first),
+        ),
+        const SizedBox(height: 8),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: AppColors.surfaceSubtle,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: AppColors.border.withValues(alpha: 0.6)),
+          ),
+          child: Row(
+            children: [
+              const Icon(
+                Icons.info_outline_rounded,
+                size: 15,
+                color: AppColors.primary,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  esSimple
+                      ? 'Interés Simple: La tasa se aplica sobre el capital prestado en cada período.'
+                      : 'Interés Compuesto: Los intereses no cancelados se capitalizan sobre el saldo anterior.',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textSecondary,
+                    height: 1.25,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ],
     );
@@ -1938,6 +2143,10 @@ class _CrearPrestamoScreenState extends State<CrearPrestamoScreen> {
         InkWell(
           onTap: _abrirSelectorGarante,
           borderRadius: BorderRadius.circular(14),
+          hoverColor: Colors.transparent,
+          focusColor: Colors.transparent,
+          splashColor: AppColors.primary.withValues(alpha: 0.15),
+          highlightColor: AppColors.primary.withValues(alpha: 0.08),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
             decoration: BoxDecoration(
@@ -2032,6 +2241,30 @@ class _CrearPrestamoScreenState extends State<CrearPrestamoScreen> {
     );
   }
 
+  Widget _buildBotonAccionFila({
+    required IconData icon,
+    required Color color,
+    required Color backgroundColor,
+    required VoidCallback? onTap,
+  }) {
+    return Material(
+      color: backgroundColor,
+      borderRadius: BorderRadius.circular(8),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        hoverColor: Colors.transparent,
+        focusColor: Colors.transparent,
+        splashColor: color.withValues(alpha: 0.2),
+        highlightColor: color.withValues(alpha: 0.1),
+        child: Padding(
+          padding: const EdgeInsets.all(6.5),
+          child: Icon(icon, size: 16, color: color),
+        ),
+      ),
+    );
+  }
+
   Widget _buildSeccionPrendas() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2072,115 +2305,108 @@ class _CrearPrestamoScreenState extends State<CrearPrestamoScreen> {
               ],
             ),
           )
-        else ...[
-          const SizedBox(height: 4),
-          ...List.generate(_prendasIniciales.length, (idx) {
-            final p = _prendasIniciales[idx];
-            return Container(
-              margin: EdgeInsets.only(bottom: idx < _prendasIniciales.length - 1 ? 8 : 0),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                color: AppColors.surfaceSubtle,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: AppColors.border),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Container(
-                    margin: const EdgeInsets.only(top: 2),
-                    width: 36,
-                    height: 36,
-                    decoration: const BoxDecoration(
-                      color: Color(0xFFFEF3C7),
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(
-                      Icons.inventory_2_outlined,
-                      size: 18,
-                      color: Color(0xFFD97706),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+        else
+          Container(
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppColors.border),
+            ),
+            child: Column(
+              children: [
+                for (int idx = 0; idx < _prendasIniciales.length; idx++) ...[
+                  if (idx > 0) const Divider(height: 1, color: AppColors.divider),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
-                        Text(
-                          p.descripcion,
-                          style: const TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 14,
-                            color: AppColors.textPrimary,
+                        Container(
+                          width: 34,
+                          height: 34,
+                          decoration: const BoxDecoration(
+                            color: Color(0xFFFEF3C7),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            Icons.inventory_2_outlined,
+                            size: 17,
+                            color: Color(0xFFD97706),
                           ),
                         ),
-                        const SizedBox(height: 3),
-                        Text(
-                          'Tipo: ${p.tipo.etiqueta}',
-                          style: const TextStyle(
-                            color: AppColors.textSecondary,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                        if (p.valorEstimado != null) ...[
-                          const SizedBox(height: 2),
-                          Text(
-                            'Valor est: ${p.valorEstimado!.formatBs()}',
-                            style: const TextStyle(
-                              color: AppColors.textSecondary,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ],
-                        if (p.fechaRecepcion != null) ...[
-                          const SizedBox(height: 2),
-                          Text(
-                            'Recibida: ${_formatearFechaCorta(p.fechaRecepcion!)}',
-                            style: const TextStyle(
-                              color: AppColors.textSecondary,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ],
-                        if (p.notas != null && p.notas!.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 2),
-                            child: Text(
-                              p.notas!,
-                              style: const TextStyle(
-                                color: AppColors.textMuted,
-                                fontSize: 11,
-                                fontStyle: FontStyle.italic,
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                _prendasIniciales[idx].descripcion,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 13.5,
+                                  color: AppColors.textPrimary,
+                                ),
                               ),
-                            ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'Tipo: ${_prendasIniciales[idx].tipo.etiqueta}'
+                                '${_prendasIniciales[idx].valorEstimado != null ? ' • Valor est: ${_prendasIniciales[idx].valorEstimado!.formatBs()}' : ''}',
+                                style: const TextStyle(
+                                  color: AppColors.textSecondary,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                              if (_prendasIniciales[idx].fechaRecepcion != null ||
+                                  (_prendasIniciales[idx].notas != null && _prendasIniciales[idx].notas!.isNotEmpty)) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  [
+                                    if (_prendasIniciales[idx].fechaRecepcion != null)
+                                      'Recibida: ${_formatearFechaCorta(_prendasIniciales[idx].fechaRecepcion!)}',
+                                    if (_prendasIniciales[idx].notas != null && _prendasIniciales[idx].notas!.isNotEmpty)
+                                      _prendasIniciales[idx].notas!,
+                                  ].join(' • '),
+                                  style: const TextStyle(
+                                    color: AppColors.textMuted,
+                                    fontSize: 11,
+                                    fontStyle: FontStyle.italic,
+                                  ),
+                                ),
+                              ],
+                            ],
                           ),
+                        ),
+                        const SizedBox(width: 8),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _buildBotonAccionFila(
+                              icon: Icons.edit_outlined,
+                              color: AppColors.primaryDark,
+                              backgroundColor: AppColors.primaryContainer.withValues(alpha: 0.45),
+                              onTap: () => _abrirModalPrenda(index: idx),
+                            ),
+                            const SizedBox(width: 6),
+                            _buildBotonAccionFila(
+                              icon: Icons.delete_outline_rounded,
+                              color: AppColors.mora,
+                              backgroundColor: AppColors.moraLight,
+                              onTap: () {
+                                setState(() {
+                                  _prendasIniciales.removeAt(idx);
+                                });
+                              },
+                            ),
+                          ],
+                        ),
                       ],
                     ),
                   ),
-                  IconButton(
-                    icon: const Icon(Icons.edit_outlined, size: 20, color: AppColors.textSecondary),
-                    tooltip: 'Editar',
-                    onPressed: () => _abrirModalPrenda(index: idx),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.delete_outline, size: 20, color: AppColors.mora),
-                    tooltip: 'Eliminar',
-                    onPressed: () {
-                      setState(() {
-                        _prendasIniciales.removeAt(idx);
-                      });
-                    },
-                    visualDensity: VisualDensity.compact,
-                  ),
                 ],
-              ),
-            );
-          }),
-        ],
+              ],
+            ),
+          ),
       ],
     );
   }
@@ -2211,7 +2437,16 @@ class _CrearPrestamoScreenState extends State<CrearPrestamoScreen> {
       builder: (modalCtx) {
         return StatefulBuilder(
           builder: (ctx, setModalState) {
-            final esValido = descripcionCtrl.text.trim().isNotEmpty;
+            final bool huboCambios = index == null ||
+                descripcionCtrl.text.trim() != (prendaExistente?.descripcion ?? '') ||
+                valorCtrl.text.trim() !=
+                    (prendaExistente?.valorEstimado != null
+                        ? prendaExistente!.valorEstimado!.toBs().toStringAsFixed(0)
+                        : '') ||
+                notasCtrl.text.trim() != (prendaExistente?.notas ?? '') ||
+                tipoSel != prendaExistente?.tipo ||
+                fechaRecepcion != prendaExistente?.fechaRecepcion;
+            final esValido = descripcionCtrl.text.trim().isNotEmpty && huboCambios;
 
             final now = DateTime.now();
             final hoy = DateTime(now.year, now.month, now.day);
@@ -2601,6 +2836,7 @@ class _CrearPrestamoScreenState extends State<CrearPrestamoScreen> {
                         maxLength: 100,
                         textCapitalization: TextCapitalization.sentences,
                         textInputAction: TextInputAction.done,
+                        onChanged: (_) => setModalState(() {}),
                         decoration: _buildInputDecoration(
                           hintText: 'Ej: Con clave anotada, guardada en caja fuerte',
                           prefixIcon: Icons.notes_outlined,
@@ -2656,7 +2892,9 @@ class _CrearPrestamoScreenState extends State<CrearPrestamoScreen> {
                                 padding: const EdgeInsets.symmetric(vertical: 14),
                                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                               ),
-                              child: Text(index == null ? 'Agregar' : 'Guardar'),
+                              child: Text(index == null
+                                  ? 'Agregar'
+                                  : (huboCambios ? 'Guardar' : 'Sin cambios')),
                             ),
                           ),
                         ],
@@ -3300,6 +3538,8 @@ class _BotonChipRapidoState extends State<_BotonChipRapido> with SingleTickerPro
         child: InkWell(
           onTap: _handleTap,
           borderRadius: BorderRadius.circular(20),
+          hoverColor: Colors.transparent,
+          focusColor: Colors.transparent,
           splashColor: AppColors.primary.withValues(alpha: 0.2),
           highlightColor: AppColors.primary.withValues(alpha: 0.1),
           child: Container(
@@ -3347,12 +3587,20 @@ class _ModalSelectorCliente extends StatefulWidget {
 
 class _ModalSelectorClienteState extends State<_ModalSelectorCliente> {
   final _searchCtrl = TextEditingController();
+  final _focusNode = FocusNode();
   String _filtro = '';
   bool _buscando = false;
   Timer? _debounceTimer;
 
   @override
+  void initState() {
+    super.initState();
+    _focusNode.addListener(() => setState(() {}));
+  }
+
+  @override
   void dispose() {
+    _focusNode.dispose();
     _debounceTimer?.cancel();
     _searchCtrl.dispose();
     super.dispose();
@@ -3416,7 +3664,7 @@ class _ModalSelectorClienteState extends State<_ModalSelectorCliente> {
             width: 40,
             height: 4,
             decoration: BoxDecoration(
-              color: Colors.grey.shade300,
+              color: AppColors.border,
               borderRadius: BorderRadius.circular(2),
             ),
           ),
@@ -3424,55 +3672,88 @@ class _ModalSelectorClienteState extends State<_ModalSelectorCliente> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Text(
-                'Seleccionar Cliente',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                  color: AppColors.primaryDark,
+              const Expanded(
+                child: Text(
+                  'Seleccionar Cliente',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                    color: AppColors.primaryDark,
+                  ),
                 ),
               ),
+              const SizedBox(width: 8),
               TextButton.icon(
                 onPressed: widget.onCrearNuevo,
+                style: TextButton.styleFrom(
+                  foregroundColor: AppColors.primary,
+                ),
                 icon: const Icon(Icons.person_add_alt_1_outlined, size: 18),
                 label: const Text('Nuevo'),
               ),
             ],
           ),
           const SizedBox(height: 12),
-          TextField(
-            controller: _searchCtrl,
-            maxLength: 50,
-            onChanged: _onSearchChanged,
-            decoration: InputDecoration(
-              counterText: '',
-              hintText: 'Buscar por nombre, alias o teléfono...',
-              prefixIcon: const Icon(Icons.search, color: AppColors.primary),
-              suffixIcon: _buscando
-                  ? const Padding(
-                      padding: EdgeInsets.all(12),
-                      child: SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: AppColors.primary,
-                        ),
-                      ),
-                    )
-                  : (_searchCtrl.text.isNotEmpty
-                      ? IconButton(
-                          icon: const Icon(Icons.clear),
-                          onPressed: () {
-                            _debounceTimer?.cancel();
-                            _searchCtrl.clear();
-                            setState(() {
-                              _filtro = '';
-                              _buscando = false;
-                            });
-                          },
+          Container(
+            height: 48,
+            decoration: BoxDecoration(
+              color: AppColors.surfaceSubtle,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: _focusNode.hasFocus ? AppColors.primary : AppColors.border,
+                width: _focusNode.hasFocus ? 1.5 : 1.0,
+              ),
+            ),
+            child: Center(
+              child: TextField(
+                controller: _searchCtrl,
+                focusNode: _focusNode,
+                maxLength: 50,
+                onChanged: _onSearchChanged,
+                style: const TextStyle(fontSize: 14.5, color: AppColors.primaryDark),
+                decoration: InputDecoration(
+                  isDense: true,
+                  filled: false,
+                  fillColor: Colors.transparent,
+                  hoverColor: Colors.transparent,
+                  counterText: '',
+                  hintText: 'Buscar por nombre, alias o teléfono...',
+                  hintStyle: const TextStyle(color: AppColors.textMuted, fontSize: 13.5),
+                  prefixIcon: const Icon(Icons.search_rounded, color: AppColors.primary, size: 22),
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  disabledBorder: InputBorder.none,
+                  errorBorder: InputBorder.none,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  suffixIcon: _buscando
+                      ? const Padding(
+                          padding: EdgeInsets.all(13),
+                          child: SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.primary),
+                          ),
                         )
-                      : null),
+                      : (_searchCtrl.text.isNotEmpty
+                          ? IconButton(
+                              icon: const Icon(Icons.close_rounded, size: 18, color: AppColors.textSecondary),
+                              hoverColor: Colors.transparent,
+                              focusColor: Colors.transparent,
+                              onPressed: () {
+                                _debounceTimer?.cancel();
+                                _searchCtrl.clear();
+                                setState(() {
+                                  _filtro = '';
+                                  _buscando = false;
+                                });
+                              },
+                            )
+                          : null),
+                ),
+              ),
             ),
           ),
           const SizedBox(height: 12),
@@ -3503,6 +3784,10 @@ class _ModalSelectorClienteState extends State<_ModalSelectorCliente> {
                             const SizedBox(height: 12),
                             ElevatedButton.icon(
                               onPressed: widget.onCrearNuevo,
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: AppColors.primary,
+                                foregroundColor: Colors.white,
+                              ),
                               icon: const Icon(Icons.add, size: 18),
                               label: const Text('Crear este Cliente'),
                             ),
@@ -3524,17 +3809,21 @@ class _ModalSelectorClienteState extends State<_ModalSelectorCliente> {
                       return InkWell(
                         onTap: () => Navigator.pop(context, c),
                         borderRadius: BorderRadius.circular(12),
+                        hoverColor: Colors.transparent,
+                        focusColor: Colors.transparent,
+                        splashColor: AppColors.primary.withValues(alpha: 0.15),
+                        highlightColor: AppColors.primary.withValues(alpha: 0.08),
                         child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                           decoration: BoxDecoration(
                             color: esSeleccionado
-                                ? AppColors.primary.withOpacity(0.06)
+                                ? AppColors.primaryContainer.withValues(alpha: 0.45)
                                 : Colors.white,
                             borderRadius: BorderRadius.circular(12),
                             border: Border.all(
                               color: esSeleccionado
                                   ? AppColors.primary
-                                  : AppColors.divider,
+                                  : AppColors.border,
                               width: esSeleccionado ? 1.5 : 1.0,
                             ),
                           ),
@@ -3544,9 +3833,9 @@ class _ModalSelectorClienteState extends State<_ModalSelectorCliente> {
                                 radius: 20,
                                 backgroundColor: esSeleccionado
                                     ? AppColors.primary
-                                    : AppColors.primary.withOpacity(0.1),
+                                    : AppColors.primaryContainer.withValues(alpha: 0.5),
                                 child: Text(
-                                  c.nombre[0].toUpperCase(),
+                                  c.nombre.isNotEmpty ? c.nombre[0].toUpperCase() : '?',
                                   style: TextStyle(
                                     fontWeight: FontWeight.bold,
                                     fontSize: 16,
@@ -3563,7 +3852,8 @@ class _ModalSelectorClienteState extends State<_ModalSelectorCliente> {
                                       c.nombreCompleto,
                                       style: const TextStyle(
                                         fontWeight: FontWeight.bold,
-                                        fontSize: 15,
+                                        fontSize: 14.5,
+                                        color: AppColors.textPrimary,
                                       ),
                                     ),
                                     if (c.alias != null && c.alias!.isNotEmpty)
@@ -3586,7 +3876,7 @@ class _ModalSelectorClienteState extends State<_ModalSelectorCliente> {
                                 ),
                               ),
                               if (esSeleccionado)
-                                const Icon(Icons.check_circle, color: AppColors.primary),
+                                const Icon(Icons.check_circle_rounded, color: AppColors.primary),
                             ],
                           ),
                         ),
@@ -3626,12 +3916,20 @@ class _ModalSelectorGarante extends StatefulWidget {
 
 class _ModalSelectorGaranteState extends State<_ModalSelectorGarante> {
   final _searchCtrl = TextEditingController();
+  final _focusNode = FocusNode();
   String _filtro = '';
   bool _buscando = false;
   Timer? _debounceTimer;
 
   @override
+  void initState() {
+    super.initState();
+    _focusNode.addListener(() => setState(() {}));
+  }
+
+  @override
   void dispose() {
+    _focusNode.dispose();
     _debounceTimer?.cancel();
     _searchCtrl.dispose();
     super.dispose();
@@ -3699,7 +3997,7 @@ class _ModalSelectorGaranteState extends State<_ModalSelectorGarante> {
               width: 40,
               height: 4,
               decoration: BoxDecoration(
-                color: Colors.grey.shade300,
+                color: AppColors.border,
                 borderRadius: BorderRadius.circular(2),
               ),
             ),
@@ -3709,51 +4007,76 @@ class _ModalSelectorGaranteState extends State<_ModalSelectorGarante> {
             children: [
               Icon(Icons.shield_outlined, color: Color(0xFFD97706), size: 22),
               SizedBox(width: 8),
-              Text(
-                'Seleccionar Garante',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                  color: AppColors.primaryDark,
+              Expanded(
+                child: Text(
+                  'Seleccionar Garante',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                    color: AppColors.primaryDark,
+                  ),
                 ),
               ),
             ],
           ),
           const SizedBox(height: 14),
           // Buscador
-          TextField(
-            controller: _searchCtrl,
-            onChanged: _onSearchChanged,
-            decoration: InputDecoration(
-              hintText: 'Buscar garante por nombre, alias o teléfono...',
-              hintStyle: TextStyle(
-                color: AppColors.textMuted.withValues(alpha: 0.65),
-                fontSize: 13.5,
+          Container(
+            height: 48,
+            decoration: BoxDecoration(
+              color: AppColors.surfaceSubtle,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: _focusNode.hasFocus ? AppColors.primary : AppColors.border,
+                width: _focusNode.hasFocus ? 1.5 : 1.0,
               ),
-              prefixIcon: const Icon(Icons.search, size: 20, color: AppColors.primary),
-              suffixIcon: _searchCtrl.text.isNotEmpty
-                  ? IconButton(
-                      icon: const Icon(Icons.clear, size: 18, color: AppColors.textSecondary),
-                      onPressed: () {
-                        _searchCtrl.clear();
-                        _onSearchChanged('');
-                      },
-                    )
-                  : null,
-              filled: true,
-              fillColor: AppColors.surfaceSubtle,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: const BorderSide(color: AppColors.border),
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: const BorderSide(color: AppColors.border),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: const BorderSide(color: AppColors.primary, width: 1.8),
+            ),
+            child: Center(
+              child: TextField(
+                controller: _searchCtrl,
+                focusNode: _focusNode,
+                maxLength: 50,
+                onChanged: _onSearchChanged,
+                style: const TextStyle(fontSize: 14.5, color: AppColors.primaryDark),
+                decoration: InputDecoration(
+                  isDense: true,
+                  filled: false,
+                  fillColor: Colors.transparent,
+                  hoverColor: Colors.transparent,
+                  counterText: '',
+                  hintText: 'Buscar por nombre, alias o teléfono...',
+                  hintStyle: const TextStyle(color: AppColors.textMuted, fontSize: 13.5),
+                  prefixIcon: const Icon(Icons.search_rounded, color: AppColors.primary, size: 22),
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  disabledBorder: InputBorder.none,
+                  errorBorder: InputBorder.none,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  suffixIcon: _buscando
+                      ? const Padding(
+                          padding: EdgeInsets.all(13),
+                          child: SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.primary),
+                          ),
+                        )
+                      : (_searchCtrl.text.isNotEmpty
+                          ? IconButton(
+                              icon: const Icon(Icons.close_rounded, size: 18, color: AppColors.textSecondary),
+                              hoverColor: Colors.transparent,
+                              focusColor: Colors.transparent,
+                              onPressed: () {
+                                _debounceTimer?.cancel();
+                                _searchCtrl.clear();
+                                _onSearchChanged('');
+                              },
+                            )
+                          : null),
+                ),
               ),
             ),
           ),
@@ -3776,17 +4099,21 @@ class _ModalSelectorGaranteState extends State<_ModalSelectorGarante> {
                             const _ResultadoSelectorGarante(esSinGarante: true),
                           ),
                           borderRadius: BorderRadius.circular(12),
+                          hoverColor: Colors.transparent,
+                          focusColor: Colors.transparent,
+                          splashColor: AppColors.primary.withValues(alpha: 0.15),
+                          highlightColor: AppColors.primary.withValues(alpha: 0.08),
                           child: Container(
                             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                             decoration: BoxDecoration(
                               color: esSinGaranteSeleccionado
-                                  ? AppColors.primary.withValues(alpha: 0.06)
+                                  ? AppColors.primaryContainer.withValues(alpha: 0.45)
                                   : Colors.white,
                               borderRadius: BorderRadius.circular(12),
                               border: Border.all(
                                 color: esSinGaranteSeleccionado
                                     ? AppColors.primary
-                                    : AppColors.divider,
+                                    : AppColors.border,
                                 width: esSinGaranteSeleccionado ? 1.5 : 1.0,
                               ),
                             ),
@@ -3825,7 +4152,7 @@ class _ModalSelectorGaranteState extends State<_ModalSelectorGarante> {
                                   ),
                                 ),
                                 if (esSinGaranteSeleccionado)
-                                  const Icon(Icons.check_circle, color: AppColors.primary),
+                                  const Icon(Icons.check_circle_rounded, color: AppColors.primary),
                               ],
                             ),
                           ),
@@ -3841,17 +4168,21 @@ class _ModalSelectorGaranteState extends State<_ModalSelectorGarante> {
                           _ResultadoSelectorGarante(cliente: c),
                         ),
                         borderRadius: BorderRadius.circular(12),
+                        hoverColor: Colors.transparent,
+                        focusColor: Colors.transparent,
+                        splashColor: AppColors.primary.withValues(alpha: 0.15),
+                        highlightColor: AppColors.primary.withValues(alpha: 0.08),
                         child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                           decoration: BoxDecoration(
                             color: esSeleccionado
-                                ? AppColors.primary.withValues(alpha: 0.06)
+                                ? AppColors.primaryContainer.withValues(alpha: 0.45)
                                 : Colors.white,
                             borderRadius: BorderRadius.circular(12),
                             border: Border.all(
                               color: esSeleccionado
                                   ? AppColors.primary
-                                  : AppColors.divider,
+                                  : AppColors.border,
                               width: esSeleccionado ? 1.5 : 1.0,
                             ),
                           ),
@@ -3861,9 +4192,9 @@ class _ModalSelectorGaranteState extends State<_ModalSelectorGarante> {
                                 radius: 20,
                                 backgroundColor: esSeleccionado
                                     ? AppColors.primary
-                                    : AppColors.primary.withValues(alpha: 0.1),
+                                    : AppColors.primaryContainer.withValues(alpha: 0.5),
                                 child: Text(
-                                  c.nombre[0].toUpperCase(),
+                                  c.nombre.isNotEmpty ? c.nombre[0].toUpperCase() : '?',
                                   style: TextStyle(
                                     fontWeight: FontWeight.bold,
                                     fontSize: 16,
@@ -3880,7 +4211,8 @@ class _ModalSelectorGaranteState extends State<_ModalSelectorGarante> {
                                       c.nombreCompleto,
                                       style: const TextStyle(
                                         fontWeight: FontWeight.bold,
-                                        fontSize: 15,
+                                        fontSize: 14.5,
+                                        color: AppColors.textPrimary,
                                       ),
                                     ),
                                     if (c.alias != null && c.alias!.isNotEmpty)
@@ -3903,7 +4235,7 @@ class _ModalSelectorGaranteState extends State<_ModalSelectorGarante> {
                                 ),
                               ),
                               if (esSeleccionado)
-                                const Icon(Icons.check_circle, color: AppColors.primary),
+                                const Icon(Icons.check_circle_rounded, color: AppColors.primary),
                             ],
                           ),
                         ),

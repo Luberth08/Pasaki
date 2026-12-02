@@ -211,4 +211,53 @@ class CalculadorFechasCorte {
 
     return list;
   }
+
+  /// Determina si el período transcurrido entre [fechaInicio] y [fechaCorte]
+  /// corresponde a un ciclo completo pactado (sin fracción o corte parcial).
+  static bool esCicloCompleto({
+    required DateTime fechaInicio,
+    required DateTime fechaCorte,
+    required PeriodoTasa periodo,
+    int? diaSemanaDeseado,
+    int? diaMesDeseado,
+    int? mesAnualDeseado,
+  }) {
+    final fInicio = DateTime(fechaInicio.year, fechaInicio.month, fechaInicio.day);
+    final fCorte = DateTime(fechaCorte.year, fechaCorte.month, fechaCorte.day);
+    final dias = fCorte.difference(fInicio).inDays;
+
+    switch (periodo) {
+      case PeriodoTasa.diario:
+        return true;
+
+      case PeriodoTasa.semanal:
+        final diaTarget = diaSemanaDeseado ?? fInicio.weekday;
+        return diaTarget == fInicio.weekday || dias >= 7;
+
+      case PeriodoTasa.quincenal:
+        // En esquema 15 y fin de mes:
+        // - Desembolso día 15 cortando a fin de mes -> 2da quincena completa
+        // - Desembolso a fin de mes cortando al 15 -> 1ra quincena completa
+        // - Desembolso día 1 cortando al 15 -> 1ra quincena completa
+        final finMesInicio = diasEnMes(fInicio.year, fInicio.month);
+        final finMesCorte = diasEnMes(fCorte.year, fCorte.month);
+        final esInicioQuincena = fInicio.day == 1 || fInicio.day == 15 || fInicio.day == finMesInicio;
+        final esFinQuincena = fCorte.day == 15 || fCorte.day == finMesCorte;
+        return (esInicioQuincena && esFinQuincena) || dias >= 15;
+
+      case PeriodoTasa.mensual:
+        final diaTarget = diaMesDeseado ?? fInicio.day;
+        final finMesInicio = diasEnMes(fInicio.year, fInicio.month);
+        final finMesCorte = diasEnMes(fCorte.year, fCorte.month);
+        final esMismoDia = diaTarget == fInicio.day;
+        final esAmbosFinMes = fInicio.day == finMesInicio && fCorte.day == finMesCorte;
+        return esMismoDia || esAmbosFinMes || dias >= 30;
+
+      case PeriodoTasa.anual:
+        final mesTarget = mesAnualDeseado ?? fInicio.month;
+        final diaTarget = diaMesDeseado ?? fInicio.day;
+        final esMismaFecha = mesTarget == fInicio.month && diaTarget == fInicio.day;
+        return esMismaFecha || dias >= 360;
+    }
+  }
 }

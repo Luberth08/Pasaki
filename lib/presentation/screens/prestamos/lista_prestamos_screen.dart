@@ -271,6 +271,7 @@ class _ListaPrestamosScreenState extends State<ListaPrestamosScreen>
         onChanged: _onSearchChanged,
         style: const TextStyle(fontSize: 14.5, color: AppColors.primaryDark),
         decoration: InputDecoration(
+          hoverColor: Colors.transparent,
           counterText: '',
           hintText: 'Buscar por cliente, alias o nota',
           hintStyle: const TextStyle(color: AppColors.textMuted, fontSize: 14),
@@ -292,6 +293,8 @@ class _ListaPrestamosScreenState extends State<ListaPrestamosScreen>
               : (_searchCtrl.text.isNotEmpty
                   ? IconButton(
                       icon: const Icon(Icons.close_rounded, size: 18, color: AppColors.textSecondary),
+                      hoverColor: Colors.transparent,
+                      focusColor: Colors.transparent,
                       onPressed: () {
                         _debounceTimer?.cancel();
                         _searchCtrl.clear();
@@ -381,6 +384,8 @@ class _ListaPrestamosScreenState extends State<ListaPrestamosScreen>
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(10),
+        hoverColor: Colors.transparent,
+        focusColor: Colors.transparent,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -452,6 +457,8 @@ class _ListaPrestamosScreenState extends State<ListaPrestamosScreen>
             _cargarDatos();
           },
           borderRadius: BorderRadius.circular(16),
+          hoverColor: Colors.transparent,
+          focusColor: Colors.transparent,
           child: Padding(
             padding: const EdgeInsets.all(14),
             child: Column(
@@ -608,9 +615,11 @@ class _ListaPrestamosScreenState extends State<ListaPrestamosScreen>
                               _buildMiniAccion(
                                 child: WhatsAppIcon(
                                   size: 13,
-                                  color: tieneMora ? AppColors.mora : AppColors.primary,
+                                  color: tieneMora ? AppColors.mora : AppColors.primaryDark,
                                 ),
-                                backgroundColor: tieneMora ? AppColors.moraLight : AppColors.accentLight,
+                                backgroundColor: tieneMora
+                                    ? AppColors.moraLight
+                                    : AppColors.primaryContainer.withValues(alpha: 0.5),
                                 tooltip: 'WhatsApp a $nombreCliente',
                                 onTap: () => ComunicacionService.abrirWhatsApp(
                                   telefono: cliente.telefonoPrincipal,
@@ -622,9 +631,11 @@ class _ListaPrestamosScreenState extends State<ListaPrestamosScreen>
                                 child: Icon(
                                   Icons.call_outlined,
                                   size: 13,
-                                  color: tieneMora ? AppColors.mora : AppColors.primary,
+                                  color: tieneMora ? AppColors.mora : AppColors.primaryDark,
                                 ),
-                                backgroundColor: tieneMora ? AppColors.moraLight : AppColors.accentLight,
+                                backgroundColor: tieneMora
+                                    ? AppColors.moraLight
+                                    : AppColors.primaryContainer.withValues(alpha: 0.5),
                                 tooltip: 'Llamar a $nombreCliente',
                                 onTap: () => ComunicacionService.llamarTelefono(
                                   telefono: cliente.telefonoPrincipal,

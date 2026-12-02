@@ -36,21 +36,21 @@ class ActualizarClienteUseCase {
     if (alias != null && alias.trim().length > 40) {
       throw ArgumentError('El alias no puede superar los 40 caracteres.');
     }
-    if (ci != null && ci.trim().length > 20) {
-      throw ArgumentError('La cédula de identidad no puede superar los 20 caracteres.');
+    if (ci != null && ci.trim().length > 14) {
+      throw ArgumentError('La cédula de identidad no puede superar los 14 caracteres.');
     }
     if (telefonoLimpio.isEmpty) {
       throw ArgumentError('El teléfono principal es obligatorio para cobros.');
     }
-    if (telefonoLimpio.length > 20) {
-      throw ArgumentError('El teléfono principal no puede superar los 20 caracteres.');
+    if (telefonoLimpio.length > 16) {
+      throw ArgumentError('El teléfono principal no puede superar los 16 caracteres.');
     }
     if (direccion != null && direccion.trim().length > 120) {
       throw ArgumentError('La dirección no puede superar los 120 caracteres.');
     }
     for (final c in contactos) {
-      if (c.telefono.trim().length > 20) {
-        throw ArgumentError('El teléfono secundario no puede superar los 20 caracteres.');
+      if (c.telefono.trim().length > 16) {
+        throw ArgumentError('El teléfono secundario no puede superar los 16 caracteres.');
       }
       if (c.etiqueta != null && c.etiqueta!.trim().length > 30) {
         throw ArgumentError('La etiqueta del contacto no puede superar los 30 caracteres.');

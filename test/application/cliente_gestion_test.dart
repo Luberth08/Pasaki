@@ -289,11 +289,21 @@ void main() {
         throwsA(isA<ArgumentError>()),
       );
 
-      // Teléfono excede 20 caracteres
+      // Teléfono excede 16 caracteres (E.164)
       expect(
         () => registrarCliente.execute(
           nombre: 'Juan',
-          telefonoPrincipal: '1' * 21,
+          telefonoPrincipal: '1' * 17,
+        ),
+        throwsA(isA<ArgumentError>()),
+      );
+
+      // Cédula excede 14 caracteres
+      expect(
+        () => registrarCliente.execute(
+          nombre: 'Juan',
+          telefonoPrincipal: '70011223',
+          ci: '1' * 15,
         ),
         throwsA(isA<ArgumentError>()),
       );

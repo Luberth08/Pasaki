@@ -1,6 +1,7 @@
 import 'package:sqflite/sqflite.dart';
 import '../../core/domain/money.dart';
 import '../../domain/models/distribucion_pago.dart';
+import '../../domain/models/movimiento_caja.dart';
 import '../../domain/models/movimiento_financiero.dart';
 import '../../domain/models/prestamo.dart';
 import '../../domain/models/saldo_cuenta.dart';
@@ -610,5 +611,44 @@ class SqlitePrestamoRepository implements IPrestamoRepository {
       orderBy: 'fecha ASC, id ASC',
     );
     return results.map((m) => MovimientoFinanciero.fromMap(m)).toList();
+  }
+
+  @override
+  Future<List<MovimientoCaja>> obtenerFlujoCaja({DateTime? desde, DateTime? hasta}) async {
+    final whereClauses = <String>["m.tipo IN ('pago', 'desembolso')"];
+    final whereArgs = <dynamic>[];
+
+    if (desde != null) {
+      whereClauses.add('m.fecha >= ?');
+      whereArgs.add(desde.millisecondsSinceEpoch);
+    }
+    if (hasta != null) {
+      whereClauses.add('m.fecha <= ?');
+      whereArgs.add(hasta.millisecondsSinceEpoch);
+    }
+
+    final whereSql = whereClauses.join(' AND ');
+
+    final sql = '''
+      SELECT 
+        m.id,
+        m.prestamo_id,
+        m.fecha,
+        m.tipo,
+        m.detalle,
+        m.debe_cents,
+        m.haber_cents,
+        p.cliente_id,
+        c.nombre AS cliente_nombre,
+        c.alias AS cliente_alias
+      FROM movimientos m
+      INNER JOIN prestamos p ON m.prestamo_id = p.id
+      INNER JOIN clientes c ON p.cliente_id = c.id
+      WHERE $whereSql
+      ORDER BY m.fecha DESC, m.id DESC
+    ''';
+
+    final results = await db.rawQuery(sql, whereArgs);
+    return results.map((r) => MovimientoCaja.fromMap(r)).toList();
   }
 }

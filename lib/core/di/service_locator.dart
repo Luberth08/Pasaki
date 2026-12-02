@@ -1,7 +1,9 @@
 import 'package:sqflite/sqflite.dart';
+import '../../application/use_cases/caja/obtener_flujo_caja_use_case.dart';
 import '../../application/use_cases/clientes/actualizar_cliente_use_case.dart';
 import '../../application/use_cases/clientes/buscar_clientes_use_case.dart';
 import '../../application/use_cases/clientes/eliminar_cliente_use_case.dart';
+import '../../application/use_cases/clientes/importar_clientes_use_case.dart';
 import '../../application/use_cases/clientes/registrar_cliente_use_case.dart';
 import '../../application/use_cases/cobro/anular_ficha_cobro_use_case.dart';
 import '../../application/use_cases/cobro/confirmar_ficha_cobro_use_case.dart';
@@ -53,6 +55,7 @@ class ServiceLocator {
   static late final ActualizarClienteUseCase actualizarCliente;
   static late final EliminarClienteUseCase eliminarCliente;
   static late final BuscarClientesUseCase buscarClientes;
+  static late final ImportarClientesUseCase importarClientes;
   static late final CrearPrestamoUseCase crearPrestamo;
   static late final DesembolsarAdicionalUseCase desembolsarAdicional;
   static late final DevengarInteresesUseCase devengarIntereses;
@@ -69,6 +72,7 @@ class ServiceLocator {
   static late final DesvincularGaranteUseCase desvincularGarante;
   static late final RegistrarGarantiaFisicaUseCase registrarGarantiaFisica;
   static late final GestionarGarantiaFisicaUseCase gestionarGarantiaFisica;
+  static late final ObtenerFlujoCajaUseCase obtenerFlujoCaja;
 
   /// Inicializa la base de datos y todas las capas de aplicación.
   static Future<void> initialize() async {
@@ -90,6 +94,7 @@ class ServiceLocator {
       garanteRepository: garanteRepo,
     );
     buscarClientes = BuscarClientesUseCase(clienteRepo);
+    importarClientes = ImportarClientesUseCase(clienteRepo);
     devengarIntereses = DevengarInteresesUseCase(
       prestamoRepository: prestamoRepo,
     );
@@ -142,5 +147,6 @@ class ServiceLocator {
     gestionarGarantiaFisica = GestionarGarantiaFisicaUseCase(
       garantiaRepo: garantiaFisicaRepo,
     );
+    obtenerFlujoCaja = ObtenerFlujoCajaUseCase(prestamoRepo);
   }
 }

@@ -1,5 +1,6 @@
 import '../../core/domain/money.dart';
 import '../models/distribucion_pago.dart';
+import '../models/movimiento_caja.dart';
 import '../models/movimiento_financiero.dart';
 import '../models/prestamo.dart';
 import '../models/saldo_cuenta.dart';
@@ -92,4 +93,8 @@ abstract class IPrestamoRepository {
   Future<List<Prestamo>> obtenerActivos();
   Future<List<Prestamo>> obtenerTodos();
   Future<List<MovimientoFinanciero>> obtenerMovimientos(int prestamoId);
+
+  /// Obtiene los movimientos de flujo de caja real (pagos y desembolsos) de todos los préstamos,
+  /// opcionalmente acotados por un rango de fechas.
+  Future<List<MovimientoCaja>> obtenerFlujoCaja({DateTime? desde, DateTime? hasta});
 }

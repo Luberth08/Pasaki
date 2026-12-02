@@ -164,7 +164,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('Clientes'), findsOneWidget);
-    expect(find.byTooltip('Nuevo Cliente'), findsOneWidget);
+    expect(find.byType(FloatingActionButton), findsOneWidget);
     expect(find.byIcon(Icons.add), findsOneWidget);
     expect(find.textContaining('Todos'), findsOneWidget);
     expect(find.textContaining('Al día'), findsOneWidget);

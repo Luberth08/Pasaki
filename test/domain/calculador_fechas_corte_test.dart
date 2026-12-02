@@ -94,5 +94,110 @@ void main() {
       );
       expect(primerCorte, DateTime(2026, 3, 20)); // Mismo mes
     });
+
+    group('esCicloCompleto', () {
+      test('Semanal: mismo día de la semana es ciclo completo, día diferente es parcial', () {
+        final miercoles = DateTime(2026, 11, 4); // Miércoles
+        final proxMiercoles = DateTime(2026, 11, 11);
+        final proxViernes = DateTime(2026, 11, 6);
+
+        expect(
+          CalculadorFechasCorte.esCicloCompleto(
+            fechaInicio: miercoles,
+            fechaCorte: proxMiercoles,
+            periodo: PeriodoTasa.semanal,
+            diaSemanaDeseado: DateTime.wednesday,
+          ),
+          isTrue,
+        );
+
+        expect(
+          CalculadorFechasCorte.esCicloCompleto(
+            fechaInicio: miercoles,
+            fechaCorte: proxViernes,
+            periodo: PeriodoTasa.semanal,
+            diaSemanaDeseado: DateTime.friday,
+          ),
+          isFalse,
+        );
+      });
+
+      test('Quincenal: desembolso día 15 cortando fin de mes o fin de mes cortando al 15 es completo', () {
+        // Desembolso día 15 cortando el 31
+        expect(
+          CalculadorFechasCorte.esCicloCompleto(
+            fechaInicio: DateTime(2026, 3, 15),
+            fechaCorte: DateTime(2026, 3, 31),
+            periodo: PeriodoTasa.quincenal,
+          ),
+          isTrue,
+        );
+
+        // Desembolso fin de mes cortando al 15
+        expect(
+          CalculadorFechasCorte.esCicloCompleto(
+            fechaInicio: DateTime(2026, 3, 31),
+            fechaCorte: DateTime(2026, 4, 15),
+            periodo: PeriodoTasa.quincenal,
+          ),
+          isTrue,
+        );
+
+        // Febrero día 15 cortando al 28 (fin de mes en año no bisiesto)
+        expect(
+          CalculadorFechasCorte.esCicloCompleto(
+            fechaInicio: DateTime(2026, 2, 15),
+            fechaCorte: DateTime(2026, 2, 28),
+            periodo: PeriodoTasa.quincenal,
+          ),
+          isTrue,
+        );
+
+        // Desembolso día 4 cortando al 15 -> ciclo parcial (11 días)
+        expect(
+          CalculadorFechasCorte.esCicloCompleto(
+            fechaInicio: DateTime(2026, 11, 4),
+            fechaCorte: DateTime(2026, 11, 15),
+            periodo: PeriodoTasa.quincenal,
+          ),
+          isFalse,
+        );
+      });
+
+      test('Mensual: mismo día o fin de mes a fin de mes es ciclo completo', () {
+        // Del 4 de nov al 4 de dic
+        expect(
+          CalculadorFechasCorte.esCicloCompleto(
+            fechaInicio: DateTime(2026, 11, 4),
+            fechaCorte: DateTime(2026, 12, 4),
+            periodo: PeriodoTasa.mensual,
+            diaMesDeseado: 4,
+          ),
+          isTrue,
+        );
+
+        // Del 31 de ene al 28 de feb
+        expect(
+          CalculadorFechasCorte.esCicloCompleto(
+            fechaInicio: DateTime(2026, 1, 31),
+            fechaCorte: DateTime(2026, 2, 28),
+            periodo: PeriodoTasa.mensual,
+            diaMesDeseado: 31,
+          ),
+          isTrue,
+        );
+
+        // Del 4 de nov al 20 de nov (parcial)
+        expect(
+          CalculadorFechasCorte.esCicloCompleto(
+            fechaInicio: DateTime(2026, 11, 4),
+            fechaCorte: DateTime(2026, 11, 20),
+            periodo: PeriodoTasa.mensual,
+            diaMesDeseado: 20,
+          ),
+          isFalse,
+        );
+      });
+    });
   });
 }

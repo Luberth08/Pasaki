@@ -25,6 +25,19 @@ class SqliteClienteRepository implements IClienteRepository {
   }
 
   @override
+  Future<int> crearLote(List<Cliente> clientes) async {
+    if (clientes.isEmpty) return 0;
+    return await db.transaction((txn) async {
+      final batch = txn.batch();
+      for (final cliente in clientes) {
+        batch.insert('clientes', cliente.toMap());
+      }
+      final results = await batch.commit(noResult: false);
+      return results.length;
+    });
+  }
+
+  @override
   Future<void> actualizar(Cliente cliente) async {
     if (cliente.id == null) return;
     await db.transaction((txn) async {
@@ -74,20 +87,24 @@ class SqliteClienteRepository implements IClienteRepository {
   @override
   Future<List<Cliente>> obtenerTodos() async {
     final results = await db.query('clientes', orderBy: 'nombre ASC');
-    final List<Cliente> lista = [];
+    if (results.isEmpty) return const [];
 
-    for (final row in results) {
-      final id = row['id'] as int;
-      final contactosResults = await db.query(
-        'contactos',
-        where: 'cliente_id = ?',
-        whereArgs: [id],
-      );
-      final contactos = contactosResults.map((c) => Contacto.fromMap(c)).toList();
-      lista.add(Cliente.fromMap(row, contactos: contactos));
+    // Cargar todos los contactos en UNA sola consulta (eliminando el problema N+1)
+    final contactosResults = await db.query('contactos');
+    final Map<int, List<Contacto>> contactosPorCliente = {};
+    for (final cRow in contactosResults) {
+      final clienteId = cRow['cliente_id'] as int?;
+      if (clienteId != null) {
+        contactosPorCliente
+            .putIfAbsent(clienteId, () => [])
+            .add(Contacto.fromMap(cRow));
+      }
     }
 
-    return lista;
+    return results.map((row) {
+      final id = row['id'] as int;
+      return Cliente.fromMap(row, contactos: contactosPorCliente[id] ?? const []);
+    }).toList();
   }
 
   @override
@@ -100,19 +117,30 @@ class SqliteClienteRepository implements IClienteRepository {
       orderBy: 'nombre ASC',
     );
 
-    final List<Cliente> lista = [];
-    for (final row in results) {
-      final id = row['id'] as int;
-      final contactosResults = await db.query(
-        'contactos',
-        where: 'cliente_id = ?',
-        whereArgs: [id],
-      );
-      final contactos = contactosResults.map((c) => Contacto.fromMap(c)).toList();
-      lista.add(Cliente.fromMap(row, contactos: contactos));
+    if (results.isEmpty) return const [];
+
+    final ids = results.map((r) => r['id'] as int).toList();
+    final placeholders = List.filled(ids.length, '?').join(',');
+    final contactosResults = await db.query(
+      'contactos',
+      where: 'cliente_id IN ($placeholders)',
+      whereArgs: ids,
+    );
+
+    final Map<int, List<Contacto>> contactosPorCliente = {};
+    for (final cRow in contactosResults) {
+      final clienteId = cRow['cliente_id'] as int?;
+      if (clienteId != null) {
+        contactosPorCliente
+            .putIfAbsent(clienteId, () => [])
+            .add(Contacto.fromMap(cRow));
+      }
     }
 
-    return lista;
+    return results.map((row) {
+      final id = row['id'] as int;
+      return Cliente.fromMap(row, contactos: contactosPorCliente[id] ?? const []);
+    }).toList();
   }
 
   @override

@@ -98,9 +98,21 @@ class VerificarYDevengarAutomaticoUseCase {
           }
         }
 
+        final bool esCicloCompleto = CalculadorFechasCorte.esCicloCompleto(
+          fechaInicio: cursorDia,
+          fechaCorte: proximoCierreDia,
+          periodo: prestamo.tasa.periodo,
+          diaSemanaDeseado: diaSemanaRef,
+          diaMesDeseado: diaMesRef,
+          mesAnualDeseado: mesAnualRef,
+        );
+
+        final diasEfectivosDevengamiento = esCicloCompleto
+            ? prestamo.tasa.periodo.diasReferencia
+            : diasTranscurridos;
+
         final bool esProrrateado = prestamo.prorratearInteres &&
-            ((tramos != null && tramos.isNotEmpty) ||
-                diasTranscurridos < prestamo.tasa.periodo.diasReferencia);
+            ((tramos != null && tramos.isNotEmpty) || !esCicloCompleto);
 
         final glosa = (tramos != null && tramos.length > 1)
             ? 'Devengamiento con prorrateo por tramos (${tramos.length} tramos)'
@@ -139,7 +151,7 @@ class VerificarYDevengarAutomaticoUseCase {
 
         final saldoNuevo = await devengarInteresesUseCase.execute(
           prestamoId: prestamoActual.id!,
-          diasTranscurridos: diasTranscurridos,
+          diasTranscurridos: diasEfectivosDevengamiento,
           fecha: proximoCierre.millisecondsSinceEpoch,
           detalle: glosa,
           tramosProrrateo: tramos,

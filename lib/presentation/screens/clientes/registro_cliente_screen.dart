@@ -40,7 +40,7 @@ class _RegistroClienteScreenState extends State<RegistroClienteScreen> {
   }
 
   bool get _nombreValido => _nombreCtrl.text.trim().isNotEmpty && _nombreCtrl.text.trim().length <= 50;
-  bool get _telefonoValido => _telefonoCtrl.text.trim().length >= 7 && _telefonoCtrl.text.trim().length <= 20;
+  bool get _telefonoValido => _telefonoCtrl.text.trim().length >= 7 && _telefonoCtrl.text.trim().length <= 16;
   bool get _formularioValido => _nombreValido && _telefonoValido;
 
   String get _mensajeBotonFlotante {
@@ -81,20 +81,34 @@ class _RegistroClienteScreenState extends State<RegistroClienteScreen> {
       builder: (ctx) {
         return StatefulBuilder(
           builder: (modalCtx, setModalState) {
-            final esTelValido = telCtrl.text.trim().length >= 7;
+            final telActual = telCtrl.text.trim();
+            final etiqActual = etiqCtrl.text.trim();
+            final telInicial = (contactoExistente?.telefono ?? '').trim();
+            final etiqInicial = (contactoExistente?.etiqueta ?? '').trim();
+
+            final bool esTelValido = telActual.length >= 7 && telActual.length <= 16;
+            final bool huboCambios = index == null || (telActual != telInicial || etiqActual != etiqInicial);
+            final bool habilitado = esTelValido && huboCambios;
+
+            final mq = MediaQuery.of(modalCtx);
+            final double bottomPadding = (mq.viewInsets.bottom > mq.viewPadding.bottom
+                    ? mq.viewInsets.bottom
+                    : mq.viewPadding.bottom) +
+                20.0;
 
             return Padding(
               padding: EdgeInsets.only(
                 left: 20,
                 right: 20,
                 top: 20,
-                bottom: MediaQuery.of(modalCtx).viewInsets.bottom + 20,
+                bottom: bottomPadding,
               ),
-              child: Form(
-                key: formDialogKey,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+              child: SingleChildScrollView(
+                child: Form(
+                  key: formDialogKey,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Center(
                       child: Container(
@@ -139,7 +153,7 @@ class _RegistroClienteScreenState extends State<RegistroClienteScreen> {
                       keyboardType: TextInputType.phone,
                       textInputAction: TextInputAction.next,
                       autofocus: true,
-                      maxLength: 20,
+                      maxLength: 16,
                       onChanged: (_) => setModalState(() {}),
                       inputFormatters: [
                         FilteringTextInputFormatter.allow(RegExp(r'[\d+]')),
@@ -158,16 +172,20 @@ class _RegistroClienteScreenState extends State<RegistroClienteScreen> {
                         if (val.trim().length < 7) {
                           return 'Mínimo 7 dígitos';
                         }
+                        if (val.trim().length > 16) {
+                          return 'Máximo 16 caracteres (E.164)';
+                        }
                         return null;
                       },
                     ),
                     const SizedBox(height: 12),
-                    _buildLabel('Etiqueta o Parentesco'),
+                    _buildLabel('Contacto (Opcional)'),
                     TextFormField(
                       controller: etiqCtrl,
                       maxLength: 30,
                       textCapitalization: TextCapitalization.words,
                       textInputAction: TextInputAction.done,
+                      onChanged: (_) => setModalState(() {}),
                       decoration: _buildInputDecoration(
                         hintText: 'Ej: Esposa, Garante, Taller',
                         prefixIcon: Icons.label_outline,
@@ -177,38 +195,105 @@ class _RegistroClienteScreenState extends State<RegistroClienteScreen> {
                     Row(
                       children: [
                         Expanded(
-                          child: OutlinedButton(
-                            onPressed: () => Navigator.pop(modalCtx),
-                            style: OutlinedButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(vertical: 14),
-                              side: const BorderSide(color: AppColors.border),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          child: Container(
+                            height: 48,
+                            decoration: BoxDecoration(
+                              border: Border.all(color: AppColors.border),
+                              borderRadius: BorderRadius.circular(12),
                             ),
-                            child: const Text('Cancelar', style: TextStyle(color: AppColors.textSecondary)),
+                            child: Material(
+                              color: Colors.transparent,
+                              borderRadius: BorderRadius.circular(12),
+                              child: InkWell(
+                                onTap: () => Navigator.pop(modalCtx),
+                                borderRadius: BorderRadius.circular(12),
+                                hoverColor: Colors.transparent,
+                                focusColor: Colors.transparent,
+                                splashColor: AppColors.textSecondary.withValues(alpha: 0.1),
+                                highlightColor: AppColors.textSecondary.withValues(alpha: 0.05),
+                                child: const Center(
+                                  child: Text(
+                                    'Cancelar',
+                                    style: TextStyle(
+                                      color: AppColors.textSecondary,
+                                      fontWeight: FontWeight.w600,
+                                      fontSize: 14,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
                           ),
                         ),
                         const SizedBox(width: 12),
                         Expanded(
-                          child: ElevatedButton(
-                            onPressed: () {
-                              if (!formDialogKey.currentState!.validate()) return;
-                              final now = DateTime.now().millisecondsSinceEpoch;
-                              final contacto = Contacto(
-                                clienteId: 0,
-                                telefono: telCtrl.text.trim(),
-                                etiqueta: etiqCtrl.text.trim().isNotEmpty ? etiqCtrl.text.trim() : null,
-                                createdAt: contactoExistente?.createdAt ?? now,
-                                updatedAt: now,
-                              );
-                              Navigator.pop(modalCtx, contacto);
-                            },
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: AppColors.primary,
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(vertical: 14),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          child: Container(
+                            height: 48,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(12),
+                              boxShadow: habilitado
+                                  ? [
+                                      BoxShadow(
+                                        color: AppColors.primary.withValues(alpha: 0.38),
+                                        blurRadius: 10,
+                                        offset: const Offset(0, 3),
+                                      ),
+                                    ]
+                                  : [],
                             ),
-                            child: Text(index == null ? 'Agregar' : 'Guardar'),
+                            child: Material(
+                              color: habilitado ? AppColors.primary : const Color(0xFF859F91),
+                              borderRadius: BorderRadius.circular(12),
+                              child: InkWell(
+                                onTap: !habilitado
+                                    ? null
+                                    : () {
+                                        if (!formDialogKey.currentState!.validate()) return;
+                                        final now = DateTime.now().millisecondsSinceEpoch;
+                                        final contacto = Contacto(
+                                          clienteId: 0,
+                                          telefono: telCtrl.text.trim(),
+                                          etiqueta: etiqCtrl.text.trim().isNotEmpty ? etiqCtrl.text.trim() : null,
+                                          createdAt: contactoExistente?.createdAt ?? now,
+                                          updatedAt: now,
+                                        );
+                                        Navigator.pop(modalCtx, contacto);
+                                      },
+                                borderRadius: BorderRadius.circular(12),
+                                hoverColor: Colors.transparent,
+                                focusColor: Colors.transparent,
+                                splashColor: Colors.white24,
+                                highlightColor: Colors.white12,
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(
+                                      habilitado ? Icons.check_circle_outline : Icons.lock_outline,
+                                      size: 18,
+                                      color: Colors.white,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Flexible(
+                                      child: Text(
+                                        !esTelValido
+                                            ? (telCtrl.text.trim().isEmpty
+                                                ? 'Falta Teléfono'
+                                                : 'Mínimo 7 dígitos')
+                                            : (!huboCambios
+                                                ? 'Sin cambios'
+                                                : (index == null ? 'Agregar' : 'Guardar')),
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 14,
+                                          color: Colors.white,
+                                        ),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
                           ),
                         ),
                       ],
@@ -216,7 +301,8 @@ class _RegistroClienteScreenState extends State<RegistroClienteScreen> {
                   ],
                 ),
               ),
-            );
+            ),
+          );
           },
         );
       },
@@ -308,7 +394,30 @@ class _RegistroClienteScreenState extends State<RegistroClienteScreen> {
     return Scaffold(
       backgroundColor: AppColors.surfaceSubtle,
       appBar: AppBar(
-        title: const Text('Nuevo Cliente'),
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        flexibleSpace: Container(
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              colors: [AppColors.primaryDark, AppColors.primary],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+          ),
+        ),
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
+          tooltip: null,
+          hoverColor: Colors.transparent,
+          focusColor: Colors.transparent,
+          splashColor: Colors.white24,
+          highlightColor: Colors.white12,
+          onPressed: () => Navigator.of(context).maybePop(),
+        ),
+        title: const Text(
+          'Nuevo Cliente',
+          style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white),
+        ),
         centerTitle: true,
       ),
       body: SafeArea(
@@ -367,7 +476,7 @@ class _RegistroClienteScreenState extends State<RegistroClienteScreen> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              _buildLabel('Alias / Apodo'),
+                              _buildLabel('Alias (Apodo)'),
                               TextFormField(
                                 controller: _aliasCtrl,
                                 textCapitalization: TextCapitalization.words,
@@ -392,7 +501,7 @@ class _RegistroClienteScreenState extends State<RegistroClienteScreen> {
                                 controller: _ciCtrl,
                                 textCapitalization: TextCapitalization.characters,
                                 textInputAction: TextInputAction.next,
-                                maxLength: 20,
+                                maxLength: 14,
                                 enabled: !_guardando,
                                 decoration: _buildInputDecoration(
                                   hintText: 'Ej: 4589234 SC',
@@ -421,7 +530,7 @@ class _RegistroClienteScreenState extends State<RegistroClienteScreen> {
                       controller: _telefonoCtrl,
                       keyboardType: TextInputType.phone,
                       textInputAction: TextInputAction.next,
-                      maxLength: 20,
+                      maxLength: 16,
                       enabled: !_guardando,
                       inputFormatters: [
                         FilteringTextInputFormatter.allow(RegExp(r'[\d+]')),
@@ -436,7 +545,7 @@ class _RegistroClienteScreenState extends State<RegistroClienteScreen> {
                       validator: (val) {
                         if (val == null || val.trim().isEmpty) return 'Ingresá el teléfono de cobro';
                         if (val.trim().length < 7) return 'El teléfono debe tener al menos 7 dígitos';
-                        if (val.trim().length > 20) return 'Máximo 20 caracteres';
+                        if (val.trim().length > 16) return 'Máximo 16 caracteres (E.164)';
                         return null;
                       },
                     ),
@@ -472,6 +581,16 @@ class _RegistroClienteScreenState extends State<RegistroClienteScreen> {
                     style: TextButton.styleFrom(
                       foregroundColor: AppColors.primary,
                       visualDensity: VisualDensity.compact,
+                    ).copyWith(
+                      overlayColor: WidgetStateProperty.resolveWith((states) {
+                        if (states.contains(WidgetState.pressed)) {
+                          return AppColors.primary.withValues(alpha: 0.16);
+                        }
+                        if (states.contains(WidgetState.hovered) || states.contains(WidgetState.focused)) {
+                          return Colors.transparent;
+                        }
+                        return null;
+                      }),
                     ),
                   ),
                   children: [
@@ -499,71 +618,79 @@ class _RegistroClienteScreenState extends State<RegistroClienteScreen> {
                     else
                       ...List.generate(_contactosSecundarios.length, (i) {
                         final c = _contactosSecundarios[i];
-                        return Container(
-                          margin: EdgeInsets.only(bottom: i < _contactosSecundarios.length - 1 ? 8 : 0),
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                          decoration: BoxDecoration(
-                            color: AppColors.surfaceSubtle,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: AppColors.border),
-                          ),
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 34,
-                                height: 34,
-                                decoration: const BoxDecoration(
-                                  color: AppColors.primaryContainer,
-                                  shape: BoxShape.circle,
-                                ),
-                                child: const Icon(Icons.phone_outlined, size: 18, color: AppColors.primary),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      c.telefono,
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 14,
-                                        color: AppColors.textPrimary,
-                                        fontFeatures: [FontFeature.tabularFigures()],
-                                      ),
+                        return Column(
+                          children: [
+                            if (i > 0) const Divider(height: 1, color: AppColors.divider),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    width: 32,
+                                    height: 32,
+                                    decoration: BoxDecoration(
+                                      color: AppColors.primaryContainer.withValues(alpha: 0.5),
+                                      shape: BoxShape.circle,
                                     ),
-                                    if (c.etiqueta != null && c.etiqueta!.isNotEmpty)
-                                      Text(
-                                        c.etiqueta!,
-                                        style: const TextStyle(
-                                          color: AppColors.textSecondary,
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w500,
+                                    child: const Icon(Icons.phone_rounded, size: 16, color: AppColors.primary),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          c.telefono,
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 13.5,
+                                            color: AppColors.textPrimary,
+                                            fontFeatures: [FontFeature.tabularFigures()],
+                                          ),
                                         ),
+                                        if (c.etiqueta != null && c.etiqueta!.isNotEmpty) ...[
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            c.etiqueta!,
+                                            style: const TextStyle(
+                                              color: AppColors.textSecondary,
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w500,
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      _buildBotonAccionFila(
+                                        icon: Icons.edit_outlined,
+                                        color: AppColors.primaryDark,
+                                        backgroundColor: AppColors.primaryContainer.withValues(alpha: 0.45),
+                                        onTap: _guardando ? null : () => _abrirModalContacto(index: i),
                                       ),
-                                  ],
-                                ),
+                                      const SizedBox(width: 6),
+                                      _buildBotonAccionFila(
+                                        icon: Icons.delete_outline_rounded,
+                                        color: AppColors.mora,
+                                        backgroundColor: AppColors.moraLight,
+                                        onTap: _guardando
+                                            ? null
+                                            : () {
+                                                setState(() {
+                                                  _contactosSecundarios.removeAt(i);
+                                                });
+                                              },
+                                      ),
+                                    ],
+                                  ),
+                                ],
                               ),
-                              IconButton(
-                                icon: const Icon(Icons.edit_outlined, size: 20, color: AppColors.textSecondary),
-                                tooltip: 'Editar',
-                                onPressed: _guardando ? null : () => _abrirModalContacto(index: i),
-                                visualDensity: VisualDensity.compact,
-                              ),
-                              IconButton(
-                                icon: const Icon(Icons.delete_outline, size: 20, color: AppColors.mora),
-                                tooltip: 'Eliminar',
-                                onPressed: _guardando
-                                    ? null
-                                    : () {
-                                        setState(() {
-                                          _contactosSecundarios.removeAt(i);
-                                        });
-                                      },
-                                visualDensity: VisualDensity.compact,
-                              ),
-                            ],
-                          ),
+                            ),
+                          ],
                         );
                       }),
                   ],
@@ -575,63 +702,95 @@ class _RegistroClienteScreenState extends State<RegistroClienteScreen> {
         ),
       ),
       floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
-      floatingActionButton: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        child: SizedBox(
+      floatingActionButton: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: SizedBox(
           width: double.infinity,
           height: 52,
-          child: ElevatedButton(
-            onPressed: (_guardando || !_formularioValido) ? null : _guardarCliente,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.primary,
-              disabledBackgroundColor: const Color(0xFF859F91), // Verde grisáceo desaturado
-              foregroundColor: Colors.white,
-              disabledForegroundColor: Colors.white.withValues(alpha: 0.92),
-              elevation: _formularioValido ? 6 : 2,
-              shadowColor: _formularioValido
-                  ? AppColors.primary.withValues(alpha: 0.35)
-                  : Colors.black.withValues(alpha: 0.08),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          child: Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(16),
+              boxShadow: (_formularioValido && !_guardando)
+                  ? [
+                      BoxShadow(
+                        color: AppColors.primary.withValues(alpha: 0.38),
+                        blurRadius: 12,
+                        offset: const Offset(0, 4),
+                      ),
+                    ]
+                  : [],
             ),
-            child: _guardando
-                ? const Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      SizedBox(
-                        height: 20,
-                        width: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                      ),
-                      SizedBox(width: 12),
-                      Text(
-                        'Guardando...',
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                      ),
-                    ],
-                  )
-                : Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        _formularioValido ? Icons.check_circle_outline : Icons.lock_outline,
-                        size: 20,
-                        color: Colors.white,
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        _mensajeBotonFlotante,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 15,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ],
+            child: Material(
+              color: (_guardando || !_formularioValido)
+                  ? const Color(0xFF859F91)
+                  : AppColors.primary,
+              borderRadius: BorderRadius.circular(16),
+              child: InkWell(
+                onTap: (_guardando || !_formularioValido) ? null : _guardarCliente,
+                borderRadius: BorderRadius.circular(16),
+                hoverColor: Colors.transparent,
+                focusColor: Colors.transparent,
+                splashColor: Colors.white24,
+                highlightColor: Colors.white12,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Center(
+                    child: _guardando
+                        ? const Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              SizedBox(
+                                height: 20,
+                                width: 20,
+                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                              ),
+                              SizedBox(width: 12),
+                              Text(
+                                'Guardando...',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 15,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ],
+                          )
+                        : Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                _formularioValido ? Icons.check_circle_outline : Icons.lock_outline,
+                                size: 20,
+                                color: Colors.white,
+                              ),
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: Text(
+                                  _mensajeBotonFlotante,
+                                  textAlign: TextAlign.center,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 13.5,
+                                    color: Colors.white,
+                                    height: 1.15,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                   ),
+                ),
+              ),
+            ),
           ),
         ),
       ),
-    );
+    ),
+  );
   }
 
   /// Label superior estático sin cortes de borde ni chips
@@ -712,6 +871,30 @@ class _RegistroClienteScreenState extends State<RegistroClienteScreen> {
       errorBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
         borderSide: const BorderSide(color: AppColors.mora),
+      ),
+    );
+  }
+
+  Widget _buildBotonAccionFila({
+    required IconData icon,
+    required Color color,
+    required Color backgroundColor,
+    required VoidCallback? onTap,
+  }) {
+    return Material(
+      color: backgroundColor,
+      borderRadius: BorderRadius.circular(8),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        hoverColor: Colors.transparent,
+        focusColor: Colors.transparent,
+        splashColor: color.withValues(alpha: 0.2),
+        highlightColor: color.withValues(alpha: 0.1),
+        child: Padding(
+          padding: const EdgeInsets.all(6.5),
+          child: Icon(icon, size: 16, color: color),
+        ),
       ),
     );
   }

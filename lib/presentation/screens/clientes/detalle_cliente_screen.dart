@@ -406,9 +406,11 @@ class _DetalleClienteScreenState extends State<DetalleClienteScreen>
                         _buildMiniAccion(
                           child: WhatsAppIcon(
                             size: 14,
-                            color: tieneMoraGlobal ? AppColors.mora : AppColors.primary,
+                            color: tieneMoraGlobal ? AppColors.mora : AppColors.primaryDark,
                           ),
-                          backgroundColor: tieneMoraGlobal ? AppColors.moraLight : AppColors.accentLight,
+                          backgroundColor: tieneMoraGlobal
+                              ? AppColors.moraLight
+                              : AppColors.primaryContainer.withValues(alpha: 0.5),
                           tooltip: 'WhatsApp a ${_cliente!.nombreVisual}',
                           onTap: () => ComunicacionService.abrirWhatsApp(
                             telefono: _cliente!.telefonoPrincipal,
@@ -420,9 +422,11 @@ class _DetalleClienteScreenState extends State<DetalleClienteScreen>
                           child: Icon(
                             Icons.call_outlined,
                             size: 14,
-                            color: tieneMoraGlobal ? AppColors.mora : AppColors.primary,
+                            color: tieneMoraGlobal ? AppColors.mora : AppColors.primaryDark,
                           ),
-                          backgroundColor: tieneMoraGlobal ? AppColors.moraLight : AppColors.accentLight,
+                          backgroundColor: tieneMoraGlobal
+                              ? AppColors.moraLight
+                              : AppColors.primaryContainer.withValues(alpha: 0.5),
                           tooltip: 'Llamar a ${_cliente!.nombreVisual}',
                           onTap: () => ComunicacionService.llamarTelefono(
                             telefono: _cliente!.telefonoPrincipal,
@@ -578,9 +582,11 @@ class _DetalleClienteScreenState extends State<DetalleClienteScreen>
                       _buildMiniAccion(
                         child: WhatsAppIcon(
                           size: 13,
-                          color: tieneMoraGlobal ? AppColors.mora : AppColors.primary,
+                          color: tieneMoraGlobal ? AppColors.mora : AppColors.primaryDark,
                         ),
-                        backgroundColor: tieneMoraGlobal ? AppColors.moraLight : AppColors.accentLight,
+                        backgroundColor: tieneMoraGlobal
+                            ? AppColors.moraLight
+                            : AppColors.primaryContainer.withValues(alpha: 0.5),
                         tooltip: 'WhatsApp a $nombreContacto',
                         onTap: () => ComunicacionService.abrirWhatsApp(
                           telefono: c.telefono,
@@ -592,9 +598,11 @@ class _DetalleClienteScreenState extends State<DetalleClienteScreen>
                         child: Icon(
                           Icons.call_outlined,
                           size: 13,
-                          color: tieneMoraGlobal ? AppColors.mora : AppColors.primary,
+                          color: tieneMoraGlobal ? AppColors.mora : AppColors.primaryDark,
                         ),
-                        backgroundColor: tieneMoraGlobal ? AppColors.moraLight : AppColors.accentLight,
+                        backgroundColor: tieneMoraGlobal
+                            ? AppColors.moraLight
+                            : AppColors.primaryContainer.withValues(alpha: 0.5),
                         tooltip: 'Llamar a $nombreContacto',
                         onTap: () => ComunicacionService.llamarTelefono(
                           telefono: c.telefono,

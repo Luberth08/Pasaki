@@ -210,10 +210,25 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
     return Scaffold(
       drawer: _buildDrawer(),
       appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        flexibleSpace: Container(
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              colors: [AppColors.primaryDark, AppColors.primary],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+          ),
+        ),
         leading: Builder(
           builder: (ctx) => IconButton(
             icon: const Icon(Icons.menu_rounded),
-            tooltip: 'Menú principal',
+            tooltip: null,
+            hoverColor: Colors.transparent,
+            focusColor: Colors.transparent,
+            splashColor: Colors.white24,
+            highlightColor: Colors.white12,
             onPressed: () => Scaffold.of(ctx).openDrawer(),
           ),
         ),
@@ -235,7 +250,11 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
               _ocultarSaldos ? Icons.visibility_off_outlined : Icons.visibility_outlined,
               color: Colors.white,
             ),
-            tooltip: _ocultarSaldos ? 'Mostrar cifras' : 'Ocultar cifras (Privacidad)',
+            tooltip: null,
+            hoverColor: Colors.transparent,
+            focusColor: Colors.transparent,
+            splashColor: Colors.white24,
+            highlightColor: Colors.white12,
             onPressed: () {
               setState(() {
                 _ocultarSaldos = !_ocultarSaldos;
@@ -289,7 +308,11 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
       floatingActionButton: FloatingActionButton(
         onPressed: _mostrarMenuAccionRapida,
         backgroundColor: AppColors.primary,
-        tooltip: 'Nueva Operación',
+        elevation: 4,
+        hoverElevation: 4,
+        focusElevation: 4,
+        highlightElevation: 6,
+        tooltip: null,
         child: const Icon(Icons.add, size: 28, color: Colors.white),
       ),
     );
@@ -559,7 +582,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
               Navigator.push(
                 context,
                 MaterialPageRoute(builder: (_) => const MovimientosCajaScreen()),
-              );
+              ).then((_) => _cargarDatos());
             },
           ),
         ),
@@ -575,54 +598,64 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
     required Color colorFondo,
     required VoidCallback onTap,
   }) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(16),
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
-        decoration: BoxDecoration(
-          color: Colors.white,
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.border),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.03),
+            blurRadius: 6,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(16),
+        child: InkWell(
+          onTap: onTap,
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: AppColors.border),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.02),
-              blurRadius: 6,
-              offset: const Offset(0, 2),
+          hoverColor: Colors.transparent,
+          focusColor: Colors.transparent,
+          splashColor: colorIcono.withValues(alpha: 0.16),
+          highlightColor: colorIcono.withValues(alpha: 0.08),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
+            child: Column(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: colorFondo,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(icono, color: colorIcono, size: 22),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  titulo,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitulo,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: AppColors.textSecondary,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
             ),
-          ],
-        ),
-        child: Column(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: colorFondo,
-                shape: BoxShape.circle,
-              ),
-              child: Icon(icono, color: colorIcono, size: 22),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              titulo,
-              style: const TextStyle(
-                fontWeight: FontWeight.bold,
-                fontSize: 13,
-                color: AppColors.textPrimary,
-              ),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              subtitulo,
-              style: const TextStyle(
-                fontSize: 11,
-                color: AppColors.textSecondary,
-                fontWeight: FontWeight.w500,
-              ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -711,6 +744,10 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
             _cargarDatos();
           },
           borderRadius: BorderRadius.circular(16),
+          hoverColor: Colors.transparent,
+          focusColor: Colors.transparent,
+          splashColor: (tieneMora ? AppColors.mora : AppColors.primary).withValues(alpha: 0.12),
+          highlightColor: (tieneMora ? AppColors.mora : AppColors.primary).withValues(alpha: 0.06),
           child: Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
